@@ -12,16 +12,16 @@
 
 // Setup serial monitor control variables
 float rpmSetpoint = 0; // commanded rpmTarget_L if running, else 0
-float rpmStep = 0.5; // max increment steps for rpm to change 1 to 100 per loop
-int outputStep = 10; // max increment steps for motor output 1 to 100
+float rpmStep = 5; // max increment steps for rpm to change 1 to 100 per loop
+float outputStep = 50.0f / 200.0f;   // counts per step ex 100.0f / 200.0f = 0.5 counts/step
 int del = 0; // ms between loops 0 to 1000 ms
 bool run = false; // "s" will toggle run mode 
 String input = "";
 
 // Motor Data taken from excel solver based on no load and stall measured data 
-float Ke         = 0.14; //0.1458; // this should be the motor KE reflected to the output shaft (Ke motor * Gear Ratio)
-float resistance = 1; //0.6; //0.311;
-float Vo         = 1; // estimate voltage drop used in speed calc
+float Ke         = 0.116; //0.1458; // this should be the motor KE reflected to the output shaft (Ke motor * Gear Ratio)
+float resistance = 1.13; //0.6; //0.311;
+float Vo         = 0.92; // estimate voltage drop used in speed calc
 
 float rpmTarget_L = 0;  // operator/requested RPM
 float rpmCmd_L = 0;     // commanded RPM after rate limiting
@@ -116,13 +116,27 @@ void loop()
     rpmCmd_L = constrain(rpmCmd_L - rpmStep, rpmSetpoint, rpmMax);
   }
 
-  float FeedForward_L = rpmCmd_L/rpmMax; // basic feedfoward term to use for now
+  //float FeedForward_L = rpmCmd_L/rpmMax; // basic feedfoward term to use for now
+  float FeedForward_L = ( Vo*(rpmCmd_L<0? -1:1) + Ke*rpmCmd_L ) / 24; //feedforward for your PID: V_ff = V0·sign(rpmCmd) + Ke·rpmCmd (plus R·i if you want current compensation), then scale by 400/24 to get the cmdM1 units
+
   rpmEstimate_L = calcRpm_L();
-  PIDout_L = motorPID_L.calc( rpmCmd_L - rpmEstimate_L, FeedForward_L ); // error controller PID(error, FeedForward)
-  
-  long temp = (long)maxOut * PIDout_L; // use PID to control output
-  int cmdM1Prev = cmdM1;
-  cmdM1 = constrain(temp, max(-maxOut, cmdM1Prev - outputStep), min(maxOut, cmdM1Prev + outputStep)); // temporary rate limted changes to output
+  PIDout_L = motorPID_L.calc(rpmCmd_L - rpmEstimate_L, FeedForward_L);
+
+  // clamping and zero crossing protection
+  static float cmdF = 0.0f;                        // command before rounding (keeps the fractions)
+  if (rpmCmd_L == 0 || rpmCmd_L*cmdM1<0 ) {
+    // ramp to zero at a fixed rate
+    if      (cmdF >  outputStep) cmdF -= outputStep;
+    else if (cmdF < -outputStep) cmdF += outputStep;
+    else                             cmdF  = 0.0f;
+  } else {
+    // normal operation: rate-limited PID output
+    float target = (float)maxOut * PIDout_L;
+    cmdF = constrain(target, cmdF - outputStep, cmdF + outputStep);
+    cmdF = constrain(cmdF, -(float)maxOut, (float)maxOut);
+  }
+  cmdM1 = (int)round(cmdF);
+
   setM1(cmdM1);
 
   if(plot){plotter();} // send measure data to plotter if plot on
@@ -277,7 +291,7 @@ void readSerial()
             rpmStep = temp;
         }
         else if (var == "outputStep") {
-            float temp = constrain(val.toInt(), 1, 100);
+            float temp = constrain(val.toFloat(), 1, 100);
             Serial.print("changing outputStep "); Serial.print(outputStep);
             Serial.print(" to "); Serial.println(temp);
             outputStep = temp;
