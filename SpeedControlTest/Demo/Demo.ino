@@ -33,6 +33,8 @@ float amps_L = 0;
 int cmdM1 = 0;
 
 bool echo = false;
+bool plot = false; // turns on and off serial plotter
+int plotPeriod = 100; // how many ms between plotting
 
 float Kp = 0.1; // suggested 0-1
 float Ki = 0.1; // suggested 0-0.1
@@ -42,6 +44,7 @@ float PID_min = -1;
 float PID_max = 1;
 float PID_rateLim = 0.001; //0.005; //0.001;
 float PIDout_L = 0; // -1 to 1 as percent duty cycle to send to M1 motor
+float filt = 0.0005; //first order filter to apply to current measurement
 
 
 // PID setup classes
@@ -122,6 +125,8 @@ void loop()
   cmdM1 = constrain(temp, max(-maxOut, cmdM1Prev - outputStep), min(maxOut, cmdM1Prev + outputStep)); // temporary rate limted changes to output
   setM1(cmdM1);
 
+  if(plot){plotter();} // send measure data to plotter if plot on
+
   delay(del);
 }
 
@@ -129,8 +134,8 @@ void loop()
 /* ////////////////////////////////////////////////////////// */
 float calcRpm_L()
 {
-  float firstOrdFilt = 0.01; // filter to apply to measured current
-  amps_L += ( (md.getM1CurrentMilliamps()/1000) - amps_L) * firstOrdFilt; // measure current and filter
+  //float firstOrdFilt = 0.001; // filter to apply to measured current
+  amps_L += ( (md.getM1CurrentMilliamps()/1000) - amps_L) * filt; // measure current and filter
 
   float temp = abs(((float)voltageSupply*(float)cmdM1) / 400);
   float rpmEstimate_L = constrain( (temp - Vo - (amps_L * resistance) )/Ke , 0, rpmMax * 1.1); // rpm = (v -vo-(i*r))/Ke
@@ -148,12 +153,27 @@ float calcRpm_L()
 
 void measure()
 {
-  Serial.println();
+  //Serial.println();
   Serial.print(" rpmCmd_L = "); Serial.print(rpmCmd_L);
   Serial.print(" cmdM1 = "); Serial.println(cmdM1);
   Serial.print("    V = "); Serial.print( (float)(24*cmdM1)/400, 2);
   Serial.print(" I = "); Serial.print(amps_L, 4);
   Serial.print(" rpmEstimate_L = "); Serial.println(rpmEstimate_L);
+  //Serial.println();
+}
+
+void plotter()
+{
+  static uint32_t nextPlot = 0;
+  uint32_t now = millis();
+  if ((int32_t)(now - nextPlot) < 0) return;   // not time yet
+  nextPlot = now + (uint32_t)plotPeriod;                        // next print in 100 ms
+
+  //Serial.print("rpmCmd:");  Serial.print(rpmCmd_L);
+  //Serial.print(",cmdM1:");  Serial.print(cmdM1);
+  //Serial.print(",V:");      Serial.print((float)(24 * cmdM1) / 400, 2);
+  Serial.print("I:");      Serial.print(amps_L, 4);
+  //Serial.print(",rpmEst:"); Serial.print(rpmEstimate_L);
   Serial.println();
 }
 
@@ -218,6 +238,15 @@ void readSerial()
       Serial.println();
       Serial.print("measuring... "); 
       measure();
+    }
+    else if (cmd == "p") {
+      if(plot){
+        Serial.println("Plot off");
+        plot = false; // flip measure on/off
+      } else {
+        Serial.println("Plot on");
+        plot = true; // flip measure on/off
+      }
     }
     else if (cmd == "echo") {
       echo = !echo;
@@ -288,6 +317,12 @@ void readSerial()
             Serial.print("changing Vo "); Serial.print(Vo,4);
             Serial.print(" to "); Serial.println(temp);
             Vo = temp;
+        }
+        else if (var == "filt") {
+            float temp = constrain(val.toFloat(), 0, 1);
+            Serial.print("changing filt "); Serial.print(filt,4);
+            Serial.print(" to "); Serial.println(temp,4);
+            filt = temp;
         }
         else {
             Serial.println("Unknown variable");
