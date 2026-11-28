@@ -19,9 +19,9 @@ bool run = false; // "s" will toggle run mode
 String input = "";
 
 // Motor Data taken from excel solver based on no load and stall measured data 
-float Ke = 0.13; //0.1458; // this should be the motor KE reflected to the output shaft (Ke motor * Gear Ratio)
-float resistance = 0.428; //0.6; //0.311;
-float Vo = 1.88; // estimate voltage drop used in speed calc
+float Ke         = 0.14; //0.1458; // this should be the motor KE reflected to the output shaft (Ke motor * Gear Ratio)
+float resistance = 1; //0.6; //0.311;
+float Vo         = 1; // estimate voltage drop used in speed calc
 
 float rpmTarget_L = 0;  // operator/requested RPM
 float rpmCmd_L = 0;     // commanded RPM after rate limiting
@@ -35,7 +35,7 @@ int cmdM1 = 0;
 bool echo = false;
 
 float Kp = 0.1; // suggested 0-1
-float Ki = 0.01; // suggested 0-0.1
+float Ki = 0.1; // suggested 0-0.1
 float Kd = 0.4; // suggested 0-0.1
 float iForget = 0.005; // 0.005; // 0-1 = % to forget the Integrator each steps
 float PID_min = -1;
@@ -282,6 +282,12 @@ void readSerial()
             Serial.print("changing iForget "); Serial.print(iForget,4);
             Serial.print(" to "); Serial.println(temp);
             iForget = temp;
+        }
+        else if (var == "Vo") {
+            float temp = constrain(val.toFloat(), 0, 1);
+            Serial.print("changing Vo "); Serial.print(Vo,4);
+            Serial.print(" to "); Serial.println(temp);
+            Vo = temp;
         }
         else {
             Serial.println("Unknown variable");
