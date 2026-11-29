@@ -38,10 +38,12 @@
 //                  separate from the limit: keep trip well above limit.
 //   m  measure     p  plot on/off     t  task timing     r  clear a latched fault     h  help
 //   Type any setting's name on its own (Kp, limitA, tau, rpm, sel ...) to read its value.
+// HC-05 joystick (master and standalone; the slaves have none): sel=d makes it drive the machine. X and Y
+//   become a left speed (M1; master: also M3, M5) and a right speed (M2; master: also M4, M6). It is the
+//   default (START_IN_DRIVE). pctSpin=0.1..1 sets the spin speed, joyCurve= and spinCurve= shape the
+//   response, joyDead= is the centre dead band in percent; type a name alone to read it, "drive" shows
+//   the output. With sel=1, 2, b or a the stick's Y alone sets one speed for the selected motors.
 // Master only: sel=1..6 picks one motor (3-6 are on the slaves), sel=a picks all six, and
-//   sel=d makes the HC-05 joystick drive the machine: X and Y become a left speed (M1,3,5) and a right
-//   speed (M2,4,6). pctSpin=0.1..1 sets the spin speed, joyCurve= and spinCurve= shape the response,
-//   joyDead= is the centre dead band in percent; type a name alone to read it, "drive" shows the output.
 //   totalA= sets the total current budget for all six motors in amps (0 = off). The budget is
 //   shared by giving each motor its own measured current plus an equal share of the headroom.
 //   Settings such as Kp or limitA belong to the board they are typed into: tune a slave's
@@ -55,10 +57,10 @@
 #define ROLE_SLAVE      2
 // ---- Edit these two lines:
 #ifndef ROLE
-#define ROLE ROLE_MASTER        // <<< this board's role: ROLE_STANDALONE, ROLE_MASTER or ROLE_SLAVE
+#define ROLE ROLE_STANDALONE        // <<< this board's role: ROLE_STANDALONE, ROLE_MASTER or ROLE_SLAVE
 #endif
 #ifndef SLAVES_CONNECTED
-#define SLAVES_CONNECTED 1          // <<< master only: how many slaves are wired up, 1 or 2
+#define SLAVES_CONNECTED 2          // <<< master only: how many slaves are wired up, 1 or 2
 #endif
 // ---- checks (a wrong setting stops here with a clear message instead of a confusing compile error)
 #if (ROLE_STANDALONE == ROLE_MASTER) || (ROLE_MASTER == ROLE_SLAVE) || (ROLE_STANDALONE == ROLE_SLAVE)
@@ -71,7 +73,7 @@
 #define START_RUNNING 1             // <<< 1 = run switches on by itself at power-up (a master waits until every slave answers)
 #endif
 #ifndef START_IN_DRIVE
-#define START_IN_DRIVE 1            // <<< 1 = the master starts in joystick drive mode (the same as typing sel=d)
+#define START_IN_DRIVE 1            // <<< 1 = start in joystick drive mode (the same as typing sel=d). Not used on a slave
 #endif
 #if (SLAVES_CONNECTED < 1) || (SLAVES_CONNECTED > 2)
 #error "SLAVES_CONNECTED must be 1 or 2."
@@ -338,7 +340,7 @@ static void linkService() {
 }
 #endif
 
-#if ROLE == ROLE_MASTER
+#if ROLE != ROLE_SLAVE
 static void applyTargets(float rpm);
 // ---- HC-05 joystick (master only) ----
 // The phone app sends text lines "JOYSTICK:<x>,<y>" (x, y = -100..100). The Y position sets
@@ -441,14 +443,16 @@ static void joyDrive(int x, int y, float& L, float& R) {
   driveS = s;
 }
 
-// Left motors: M1 and slave L (M3, M5). Right motors: M2 and slave R (M4, M6).
+// Left motors: M1 and slave L (M3, M5). Right motors: M2 and slave R (M4, M6). Standalone: M1 = left, M2 = right.
 static void applyDrive(float L, float R) {
   rpmTarget[0] = constrain(L, -motor[0].s.rpmMax, motor[0].s.rpmMax);
   rpmTarget[1] = constrain(R, -motor[1].s.rpmMax, motor[1].s.rpmMax);
+#if ROLE == ROLE_MASTER
   for (uint8_t k = 0; k < NUM_SLAVES; k++) {
     remoteRpm[2 * k]     = constrain(L, -motor[0].s.rpmMax, motor[0].s.rpmMax);   // the slave clamps to its own limit too
     remoteRpm[2 * k + 1] = constrain(R, -motor[0].s.rpmMax, motor[0].s.rpmMax);
   }
+#endif
 }
 
 static void joyOutput(float L, float R) {
@@ -562,7 +566,7 @@ void mediumTask(uint8_t slice) {
     case 1: runMotor(0); break;
     case 2: runMotor(1); break;
     case 3:
-#if ROLE == ROLE_MASTER
+#if ROLE != ROLE_SLAVE
       btService();
 #endif
       // Print or read a command only when a whole line fits in the TX buffer
@@ -609,7 +613,7 @@ static void printRemoteFault() {
 
 // Slow task: 100 ms period, 10 slices. Slice 0 does housekeeping and starts a plot line.
 void slowTask(uint8_t slice) {
-#if ROLE == ROLE_MASTER
+#if ROLE != ROLE_SLAVE
   if (slice == 3) btHeartbeat();
 #endif
   if (slice == 0) {
@@ -669,7 +673,11 @@ const Var VARS[] = {
 const uint8_t NUM_VARS = sizeof(VARS) / sizeof(VARS[0]);
 
 static void printSel() {
+#if ROLE == ROLE_MASTER
   if (driveMode) { Serial.print(F("d (drive: L=M1,3,5 R=M2,4,6)")); return; }
+#else
+  if (driveMode) { Serial.print(F("d (drive: L=M1 R=M2)")); return; }
+#endif
   if (sel == SEL_ALL && NUM_SEL > NUM_MOTORS) { Serial.print(F("all")); return; }
   bool first = true;
   for (uint8_t i = 0; i < NUM_SEL; i++) {
@@ -726,6 +734,14 @@ static bool queryVariable(const char* name) {
     Serial.print(F("totalA = ")); Serial.println(totalA, 1);
     return true;
   }
+#else
+  if (strcmp(name, "rpm") == 0) {
+    Serial.print(F("rpm target: M1=")); Serial.print(rpmTarget[0], 1);
+    Serial.print(F(" M2="));            Serial.println(rpmTarget[1], 1);
+    return true;
+  }
+#endif
+#if ROLE != ROLE_SLAVE
   if (strcmp(name, "joy") == 0) {
     Serial.print(F("joy ")); Serial.print(joyOn ? F("on") : F("off"));
     Serial.print(joyFresh ? F(" bt=connected Y=") : F(" bt=NOT connected Y=")); Serial.print(joyY);
@@ -757,12 +773,6 @@ static bool queryVariable(const char* name) {
   }
   if (strcmp(name, "joyStale") == 0) {
     Serial.print(F("joyStale = ")); Serial.print(joyStaleS, 1); Serial.println(F(" s (0 = off)"));
-    return true;
-  }
-#else
-  if (strcmp(name, "rpm") == 0) {
-    Serial.print(F("rpm target: M1=")); Serial.print(rpmTarget[0], 1);
-    Serial.print(F(" M2="));            Serial.println(rpmTarget[1], 1);
     return true;
   }
 #endif
@@ -854,6 +864,12 @@ static bool timingLine(uint8_t i) {
   return true;
 }
 
+#undef JOY_HELP_BASE
+#if ROLE == ROLE_MASTER
+#define JOY_HELP_BASE 9              // the master has two more help lines before the joystick ones
+#else
+#define JOY_HELP_BASE 7
+#endif
 static bool helpLine(uint8_t i) {
   switch (i) {
     case 0: Serial.println(F("<enter> run/stop | sel=1|2|b | 75 or rpm=75")); return true;
@@ -866,10 +882,16 @@ static bool helpLine(uint8_t i) {
 #if ROLE == ROLE_MASTER
     case 7: Serial.println(F("MASTER: sel=1..6|b|a (3-6 = slave motors)")); return true;
     case 8: Serial.println(F("totalA= total current budget, amps (0 = off)")); return true;
-    case 9: Serial.println(F("joy=1|0 HC-05 joystick Y sets rpm (joy shows)")); return true;
-    case 10: Serial.println(F("joyStale= s, stop a held stick after s without msgs")); return true;
-    case 11: Serial.println(F("sel=d joystick drive: L=M1,3,5 R=M2,4,6 (drive)")); return true;
-    case 12: Serial.println(F("pctSpin= joyCurve= spinCurve= joyDead= (percent)")); return true;
+#endif
+#if ROLE != ROLE_SLAVE
+    case JOY_HELP_BASE + 0: Serial.println(F("joy=1|0 HC-05 joystick on/off (joy shows its state)")); return true;
+    case JOY_HELP_BASE + 1: Serial.println(F("joyStale= s, stop a held stick after s without msgs")); return true;
+#if ROLE == ROLE_MASTER
+    case JOY_HELP_BASE + 2: Serial.println(F("sel=d joystick drive: L=M1,3,5 R=M2,4,6 (drive)")); return true;
+#else
+    case JOY_HELP_BASE + 2: Serial.println(F("sel=d joystick drive: L=M1 R=M2 (drive shows)")); return true;
+#endif
+    case JOY_HELP_BASE + 3: Serial.println(F("pctSpin= joyCurve= spinCurve= joyDead= (percent)")); return true;
 #endif
 #if ROLE == ROLE_SLAVE
     case 7: Serial.println(F("SLAVE: run and speed come from the master")); return true;
@@ -963,19 +985,21 @@ static void handleCommand(char* cmd) {
       if (*val >= '1' && *val < (char)('1' + NUM_SEL) && val[1] == '\0') sel = (uint8_t)(1 << (*val - '1'));
       else if (*val == 'b' && val[1] == '\0') sel = 0x03;
       else if (*val == 'a' && val[1] == '\0') sel = SEL_ALL;
-#if ROLE == ROLE_MASTER
+#if ROLE != ROLE_SLAVE
       else if (*val == 'd' && val[1] == '\0') { sel = SEL_ALL; wantDrive = true; }    // joystick drive mode; typed rpm goes to all
 #endif
       else {
 #if ROLE == ROLE_MASTER
         Serial.println(F("sel=1..6, b (1+2), a (all) or d (drive)"));
+#elif ROLE == ROLE_STANDALONE
+        Serial.println(F("sel=1, 2, b (both), a (all) or d (drive)"));
 #else
         Serial.println(F("sel=1, sel=2 or sel=b"));
 #endif
         return;
       }
       driveMode = wantDrive;
-#if ROLE == ROLE_MASTER
+#if ROLE != ROLE_SLAVE
       joyForce = true;                       // the next stick message is applied in the new mode
 #endif
       Serial.print(F("motor selection = ")); printSel(); Serial.println();
@@ -983,6 +1007,8 @@ static void handleCommand(char* cmd) {
     } else if (strcmp(name, "totalA") == 0) {
       totalA = constrain((float)atof(val), 0.0f, 500.0f);
       Serial.print(F("totalA = ")); Serial.println(totalA, 1);
+#endif
+#if ROLE != ROLE_SLAVE
     } else if (strcmp(name, "joy") == 0) {
       joyOn = (atof(val) != 0.0);
       joyForce = true;                      // the next joystick message is applied
@@ -1057,12 +1083,21 @@ void setup() {
 
 #if ROLE == ROLE_STANDALONE
   run = (START_RUNNING != 0);
+#if START_RUNNING
+  Serial.println(F("auto-start: run = 1"));
 #endif
-#if ROLE == ROLE_MASTER
+#endif
+#if ROLE != ROLE_SLAVE
 #if START_IN_DRIVE
   driveMode = true; sel = SEL_ALL;
   Serial.println(F("start in drive mode (sel=d)"));
 #endif
+  BT.begin(BT_BAUD);                                    // HC-05 on Serial3
+#if BT_STATE_PIN >= 0
+  pinMode(BT_STATE_PIN, INPUT);
+#endif
+#endif
+#if ROLE == ROLE_MASTER
 #if START_RUNNING
   Serial.println(F("auto-start: run switches on when every slave answers"));
 #endif
@@ -1070,10 +1105,6 @@ void setup() {
   Serial1.begin(115200);
 #endif
   Serial2.begin(115200);
-  BT.begin(BT_BAUD);                                    // HC-05 on Serial3
-#if BT_STATE_PIN >= 0
-  pinMode(BT_STATE_PIN, INPUT);
-#endif
   for (uint8_t k = 0; k < NUM_SLAVES; k++) slaveLink[k].setCurrentLimit(100.0f);
 #endif
 #if ROLE == ROLE_SLAVE
