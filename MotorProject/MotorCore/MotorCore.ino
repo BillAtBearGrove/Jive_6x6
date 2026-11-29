@@ -201,6 +201,11 @@ static void clearFault();
 // Each motor's budget is its own measured current plus an equal share of whatever headroom
 // the total budget has left. If the six together are over the total, every motor is pulled
 // down by the same amount, and the sum settles at totalA. With totalA = 0 there is no budget.
+// A slave is healthy when its status packets arrive here AND it reports that it hears our commands.
+static bool slaveHealthy(uint8_t k) {
+  return slaveLink[k].linkOk() && !(slaveFlags[k] & LINK_ST_NO_COMMAND);
+}
+
 static void computeBudgets() {
   float I[NUM_SEL];
   I[0] = motor[0].ampsFast();
@@ -235,11 +240,13 @@ static void linkService() {
   }
 
   // 2) faults: a slave reports one, or a link is lost while running. Both latch.
+  //    "Link lost" covers both directions: no status arriving here (cable from the slave), or the
+  //    slave saying it hears no commands (cable to the slave).
   uint8_t before = remoteFault;
   for (uint8_t k = 0; k < NUM_SLAVES; k++) {
-    bool up = slaveLink[k].linkOk();
-    if (up && (slaveFlags[k] & LINK_ST_FAULT)) remoteFault |= (uint8_t)(1 << k);
-    if (run && !up)                            remoteFault |= (uint8_t)(4 << k);
+    bool up = slaveHealthy(k);
+    if (slaveLink[k].linkOk() && (slaveFlags[k] & LINK_ST_FAULT)) remoteFault |= (uint8_t)(1 << k);
+    if (run && !up)                                               remoteFault |= (uint8_t)(4 << k);
   }
   if (remoteFault != before) run = false;          // all six motors ramp down
 
@@ -248,7 +255,7 @@ static void linkService() {
     clearTries--;
     bool ok = true;
     for (uint8_t k = 0; k < NUM_SLAVES; k++) {
-      if (!slaveLink[k].linkOk() || (slaveFlags[k] & LINK_ST_FAULT)) ok = false;
+      if (!slaveHealthy(k) || (slaveFlags[k] & LINK_ST_FAULT)) ok = false;
     }
     if (ok && clearReq == 0) {
       remoteFault = 0;
@@ -303,7 +310,127 @@ static void linkService() {
     if (faultM2) st.flags |= LINK_ST_M2;
   }
   if (motor[0].limitFrac() < 0.98f || motor[1].limitFrac() < 0.98f) st.flags |= LINK_ST_LIMITING;
+  if (!masterLink.linkOk()) st.flags |= LINK_ST_NO_COMMAND;      // tells the master our receive side is dead
   masterLink.sendStatus(st);
+}
+#endif
+
+#if ROLE == ROLE_MASTER
+static void applyTargets(float rpm);
+// ---- HC-05 joystick (master only) ----
+// The phone app sends text lines "JOYSTICK:<x>,<y>" (x, y = -100..100). The Y position sets
+// the speed target of the selected motors: full forward = +rpmMax, full back = -rpmMax, with a
+// small dead band around the centre. It only sets targets; <enter> still starts and stops.
+// The app only sends while the stick MOVES, so silence does not mean the link is gone. The link
+// is watched with the HC-05's STATE pin instead (high = a phone is connected), read once per slow
+// pass (100 ms). If it stays low for JOY_LOST_TICKS passes the target goes to 0. Wire HC-05 STATE
+// to BT_STATE_PIN; with BT_STATE_PIN = -1 there is no link check at all (no failsafe).
+// Typed rpm commands still work (they last until the stick next moves). joy=0 switches the
+// joystick off, joy=1 on.
+#define BT Serial3                           // HC-05: TX3 = 14 -> HC-05 RXD (via divider), RX3 = 15 <- HC-05 TXD
+const uint32_t BT_BAUD        = 9600;        // HC-05 data-mode default
+#ifndef BT_STATE_PIN
+#define BT_STATE_PIN 22                      // <<< HC-05 STATE pin goes here (-1 = not wired)
+#endif
+const uint8_t  JOY_LOST_TICKS = 3;           // slow passes (100 ms each) of STATE low before the joystick stops
+const uint32_t BT_LINE_IDLE_MS = 30;         // a pause ends a message that has no terminator
+const uint8_t  BT_LINE_MAX    = 40;
+const uint8_t  BT_BYTES_PER_PASS = 32;       // keeps one pass short
+const int      JOY_DEADBAND   = 5;           // percent
+
+bool     joyOn = true;
+int      joyX = 0, joyY = 0;
+bool     joyFresh = false;                   // phone connected
+uint8_t  joyLowTicks = 0;
+bool     joyEverMsg = false;                 // at least one message has arrived
+static uint8_t btBadRaw[8];                  // the last rejected line, shown by joyRaw
+static uint8_t btBadRawLen = 0;
+uint16_t btBytes = 0, btBad = 0;             // bytes received / lines rejected (wrap at 65535), shown by joy
+uint32_t lastMsgMs = 0;                      // when the last valid message arrived
+float    joyStaleS = 0.0f;                   // joyStale=: seconds with no message before a held stick is stopped (0 = never)
+float    joyLastRpm = 0.0f;
+static char     btBuf[BT_LINE_MAX];
+static uint8_t  btLen = 0;
+static uint32_t btLastByteMs = 0;
+
+static int clamp100(long v) { return v > 100 ? 100 : (v < -100 ? -100 : (int)v); }
+
+// Exactly "JOYSTICK:<x>,<y>". Anything else is rejected and x, y are left alone.
+static bool parseJoystick(const char* s, int& x, int& y) {
+  static const char PREFIX[] = "JOYSTICK:";
+  const size_t plen = sizeof(PREFIX) - 1;
+  if (strncmp(s, PREFIX, plen) != 0) return false;
+  char* p;
+  const char* start = s + plen;
+  long a = strtol(start, &p, 10);
+  if (p == start || *p != ',') return false;
+  const char* second = p + 1;
+  long b = strtol(second, &p, 10);
+  if (p == second || *p != '\0') return false;
+  x = clamp100(a);
+  y = clamp100(b);
+  return true;
+}
+
+static float joyToRpm(int y) {
+  int a = y < 0 ? -y : y;
+  if (a <= JOY_DEADBAND) return 0.0f;
+  float r = (float)(a - JOY_DEADBAND) / (float)(100 - JOY_DEADBAND) * motor[0].s.rpmMax;   // full stick = rpmMax
+  return y < 0 ? -r : r;
+}
+
+static void btLine() {
+  btBuf[btLen] = '\0';
+  int x, y;
+  if (btLen > 0 && !parseJoystick(btBuf, x, y)) {
+    btBad++;
+    btBadRawLen = btLen < sizeof(btBadRaw) ? btLen : sizeof(btBadRaw);
+    memcpy(btBadRaw, btBuf, btBadRawLen);
+  }
+  if (btLen > 0 && parseJoystick(btBuf, x, y)) {
+    joyX = x; joyY = y; joyFresh = true; joyLowTicks = 0; joyEverMsg = true; lastMsgMs = millis();   // a message proves the link is up
+    if (joyOn) {
+      float r = joyToRpm(y);
+      if (r != joyLastRpm) { joyLastRpm = r; applyTargets(r); }
+    }
+  }
+  btLen = 0;
+}
+
+// Called every 10 ms from medium slice 3. Never blocks, never prints.
+static void btService() {
+  for (uint8_t n = 0; n < BT_BYTES_PER_PASS && BT.available() > 0; n++) {
+    int c = BT.read();
+    btBytes++;
+    btLastByteMs = millis();
+    if (c == '\n' || c == '\r') btLine();
+    else if (btLen < BT_LINE_MAX - 1) btBuf[btLen++] = (char)c;
+    else btLen = 0;                                          // overlong garbage: drop it
+  }
+  if (btLen > 0 && (millis() - btLastByteMs) > BT_LINE_IDLE_MS) btLine();
+}
+
+// Link check, once per slow pass. Holding the stick still sends nothing, which is fine while
+// STATE stays high. Phone disconnected or out of range: STATE drops and the motors are stopped.
+static void btHeartbeat() {
+#if BT_STATE_PIN >= 0
+  if (digitalRead(BT_STATE_PIN) == HIGH) {
+    joyLowTicks = 0;
+    joyFresh = true;
+  } else if (joyLowTicks < 255) {
+    joyLowTicks++;
+  }
+  if (joyLowTicks >= JOY_LOST_TICKS && joyFresh) {
+    joyFresh = false; joyX = 0; joyY = 0;
+    if (joyOn && joyLastRpm != 0.0f) { joyLastRpm = 0.0f; applyTargets(0.0f); }
+  }
+#endif
+  // Optional: a half-open Bluetooth link can leave STATE high with nobody there. If joyStale > 0,
+  // a stick held away from centre with no message for that long is stopped. Off by default,
+  // because the app sends nothing while the stick is held still.
+  if (joyStaleS > 0.0f && joyOn && joyLastRpm != 0.0f && (millis() - lastMsgMs) > (uint32_t)(joyStaleS * 1000.0f)) {
+    joyLastRpm = 0.0f; joyX = 0; joyY = 0; applyTargets(0.0f);
+  }
 }
 #endif
 
@@ -325,6 +452,9 @@ void mediumTask(uint8_t slice) {
     case 1: runMotor(0); break;
     case 2: runMotor(1); break;
     case 3:
+#if ROLE == ROLE_MASTER
+      btService();
+#endif
       // Print or read a command only when a whole line fits in the TX buffer
       // (empty = 63 free bytes), so a print can never block this slice.
       if (Serial.availableForWrite() < TX_ROOM) break;
@@ -369,6 +499,9 @@ static void printRemoteFault() {
 
 // Slow task: 100 ms period, 10 slices. Slice 0 does housekeeping and starts a plot line.
 void slowTask(uint8_t slice) {
+#if ROLE == ROLE_MASTER
+  if (slice == 3) btHeartbeat();
+#endif
   if (slice == 0) {
     if (statsResetPending) {           // after a 't' has finished printing
       sched.resetStats();
@@ -436,11 +569,8 @@ static void printSel() {
   }
 }
 
-static void setTargets(float rpm) {
-#if ROLE == ROLE_SLAVE
-  Serial.println(F("slave: speed comes from the master"));
-  return;
-#endif
+// Sets the speed target of every selected motor, no printing (the joystick uses this too).
+static void applyTargets(float rpm) {
   for (uint8_t i = 0; i < NUM_MOTORS; i++) {
     if (sel & (1 << i)) {
       rpmTarget[i] = constrain(rpm, -motor[i].s.rpmMax, motor[i].s.rpmMax);
@@ -453,6 +583,14 @@ static void setTargets(float rpm) {
     }
   }
 #endif
+}
+
+static void setTargets(float rpm) {
+#if ROLE == ROLE_SLAVE
+  Serial.println(F("slave: speed comes from the master"));
+  return;
+#endif
+  applyTargets(rpm);
   Serial.print(F("rpm target = ")); Serial.print(rpm, 1);
   Serial.print(F(" on motor ")); printSel(); Serial.println();
 }
@@ -474,6 +612,31 @@ static bool queryVariable(const char* name) {
   }
   if (strcmp(name, "totalA") == 0) {
     Serial.print(F("totalA = ")); Serial.println(totalA, 1);
+    return true;
+  }
+  if (strcmp(name, "joy") == 0) {
+    Serial.print(F("joy ")); Serial.print(joyOn ? F("on") : F("off"));
+    Serial.print(joyFresh ? F(" bt=connected Y=") : F(" bt=NOT connected Y=")); Serial.print(joyY);
+    if (joyEverMsg) { Serial.print(F(" msg ")); Serial.print((millis() - lastMsgMs) / 1000.0f, 1); Serial.print('s'); }
+    else Serial.print(F(" no msg yet"));
+    Serial.print(F(" rx=")); Serial.print(btBytes); Serial.print(F(" bad=")); Serial.println(btBad);
+    return true;
+  }
+  if (strcmp(name, "joyRaw") == 0) {              // the last rejected line, as hex then as text
+    if (btBadRawLen == 0) { Serial.println(F("joyRaw: nothing rejected yet")); return true; }
+    Serial.print(F("bad:"));
+    for (uint8_t i = 0; i < btBadRawLen; i++) {
+      Serial.print(' ');
+      Serial.print("0123456789ABCDEF"[btBadRaw[i] >> 4]);
+      Serial.print("0123456789ABCDEF"[btBadRaw[i] & 15]);
+    }
+    Serial.print(F(" \""));
+    for (uint8_t i = 0; i < btBadRawLen; i++) Serial.print((btBadRaw[i] >= 32 && btBadRaw[i] < 127) ? (char)btBadRaw[i] : '.');
+    Serial.println(F("\""));
+    return true;
+  }
+  if (strcmp(name, "joyStale") == 0) {
+    Serial.print(F("joyStale = ")); Serial.print(joyStaleS, 1); Serial.println(F(" s (0 = off)"));
     return true;
   }
 #else
@@ -583,6 +746,8 @@ static bool helpLine(uint8_t i) {
 #if ROLE == ROLE_MASTER
     case 7: Serial.println(F("MASTER: sel=1..6|b|a (3-6 = slave motors)")); return true;
     case 8: Serial.println(F("totalA= total current budget, amps (0 = off)")); return true;
+    case 9: Serial.println(F("joy=1|0 HC-05 joystick Y sets rpm (joy shows)")); return true;
+    case 10: Serial.println(F("joyStale= s, stop a held stick after s without msgs")); return true;
 #endif
 #if ROLE == ROLE_SLAVE
     case 7: Serial.println(F("SLAVE: run and speed come from the master")); return true;
@@ -637,7 +802,7 @@ static void handleCommand(char* cmd) {
     if (remoteFault) { Serial.println(F("fault latched, send r")); return; }
     if (!run) {                                            // starting: every slave must be answering
       for (uint8_t k = 0; k < NUM_SLAVES; k++) {
-        if (!slaveLink[k].linkOk()) { Serial.print(F("no link to slave ")); Serial.println(k + 1); return; }
+        if (!slaveHealthy(k)) { Serial.print(F("no link to slave ")); Serial.println(k + 1); return; }
       }
     }
 #endif
@@ -687,6 +852,13 @@ static void handleCommand(char* cmd) {
     } else if (strcmp(name, "totalA") == 0) {
       totalA = constrain((float)atof(val), 0.0f, 500.0f);
       Serial.print(F("totalA = ")); Serial.println(totalA, 1);
+    } else if (strcmp(name, "joy") == 0) {
+      joyOn = (atof(val) != 0.0);
+      joyLastRpm = -1.0e9f;                 // the next joystick message is applied
+      Serial.println(joyOn ? F("joystick on") : F("joystick off"));
+    } else if (strcmp(name, "joyStale") == 0) {
+      joyStaleS = constrain((float)atof(val), 0.0f, 3600.0f);
+      Serial.print(F("joyStale = ")); Serial.print(joyStaleS, 1); Serial.println(F(" s (0 = off)"));
 #endif
     } else if (strcmp(name, "rpm") == 0) {
       setTargets(atof(val));
@@ -755,6 +927,10 @@ void setup() {
   Serial1.begin(115200);
 #endif
   Serial2.begin(115200);
+  BT.begin(BT_BAUD);                                    // HC-05 on Serial3
+#if BT_STATE_PIN >= 0
+  pinMode(BT_STATE_PIN, INPUT);
+#endif
   for (uint8_t k = 0; k < NUM_SLAVES; k++) slaveLink[k].setCurrentLimit(100.0f);
 #endif
 #if ROLE == ROLE_SLAVE

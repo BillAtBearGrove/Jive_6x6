@@ -42,6 +42,7 @@ const uint8_t LINK_ST_OVERCURRENT  = 0x02;   // ... and it was the overcurrent t
 const uint8_t LINK_ST_M1           = 0x04;   // motor L is involved in the fault
 const uint8_t LINK_ST_M2           = 0x08;   // motor R is involved in the fault
 const uint8_t LINK_ST_LIMITING     = 0x10;   // a current limiter is holding the output down
+const uint8_t LINK_ST_NO_COMMAND   = 0x20;   // this board is NOT hearing the master (its commands do not arrive)
 
 const float LINK_NO_BUDGET = 1000.0f;        // budgetA value meaning "none"
 
