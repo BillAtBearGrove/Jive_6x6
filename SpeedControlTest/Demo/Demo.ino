@@ -181,7 +181,7 @@ void plotter()
   static uint32_t nextPlot = 0;
   uint32_t now = millis();
   if ((int32_t)(now - nextPlot) < 0) return;   // not time yet
-  nextPlot = now + (uint32_t)plotPeriod;                        // next print in 100 ms
+  nextPlot = now + (uint32_t)plotPeriod;       // next print in 100 ms
 
   //Serial.print("rpmCmd:");  Serial.print(rpmCmd_L);
   //Serial.print(",cmdM1:");  Serial.print(cmdM1);
