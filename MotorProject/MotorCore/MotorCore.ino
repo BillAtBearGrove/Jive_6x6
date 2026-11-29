@@ -39,6 +39,9 @@
 //   m  measure     p  plot on/off     t  task timing     r  clear a latched fault     h  help
 //   Type any setting's name on its own (Kp, limitA, tau, rpm, sel ...) to read its value.
 // Master only: sel=1..6 picks one motor (3-6 are on the slaves), sel=a picks all six, and
+//   sel=d makes the HC-05 joystick drive the machine: X and Y become a left speed (M1,3,5) and a right
+//   speed (M2,4,6). pctSpin=0.1..1 sets the spin speed, joyCurve= and spinCurve= shape the response,
+//   joyDead= is the centre dead band in percent; type a name alone to read it, "drive" shows the output.
 //   totalA= sets the total current budget for all six motors in amps (0 = off). The budget is
 //   shared by giving each motor its own measured current plus an equal share of the headroom.
 //   Settings such as Kp or limitA belong to the board they are typed into: tune a slave's
@@ -63,6 +66,12 @@
 #endif
 #if (ROLE != ROLE_STANDALONE) && (ROLE != ROLE_MASTER) && (ROLE != ROLE_SLAVE)
 #error "ROLE must be ROLE_STANDALONE, ROLE_MASTER or ROLE_SLAVE."
+#endif
+#ifndef START_RUNNING
+#define START_RUNNING 1             // <<< 1 = run switches on by itself at power-up (a master waits until every slave answers)
+#endif
+#ifndef START_IN_DRIVE
+#define START_IN_DRIVE 1            // <<< 1 = the master starts in joystick drive mode (the same as typing sel=d)
 #endif
 #if (SLAVES_CONNECTED < 1) || (SLAVES_CONNECTED > 2)
 #error "SLAVES_CONNECTED must be 1 or 2."
@@ -110,6 +119,7 @@ bool    run = false;            // <enter> toggles (a slave is always "running":
 bool    plotOn = false;
 bool    plotBusy = false;       // a plot line is part-way out
 uint8_t sel = 0x03;             // motors the commands apply to: bit0 = M1 ... (master: bit5 = M6)
+bool    driveMode = false;      // master, sel=d: the joystick drives the machine (left M1,3,5 / right M2,4,6); sel is then "all"
 bool    faultLatched = false;
 bool    faultM1 = false, faultM2 = false;
 bool    faultOC = false;        // the latched fault is the software overcurrent trip
@@ -132,6 +142,8 @@ uint8_t remoteFault = 0;        // latched: bit k = slave k reported a fault, bi
 uint8_t clearReq = 0;           // command packets still to carry the "clear fault" flag
 uint8_t clearTries = 0;         // link passes left to wait for the remote faults to go away
 bool    remoteClearedMsg = false;
+bool    runPending = (START_RUNNING != 0);   // auto-start: run switches on once every slave answers (never before)
+bool    autoRunMsg = false;
 bool    clearFailedMsg = false;
 #endif
 #if ROLE == ROLE_SLAVE
@@ -154,6 +166,9 @@ static void driveMotor(uint8_t i, int cmd) {
 static void latchFault(bool f1, bool f2, bool o1, bool o2) {
   md.disableDrivers();
   faultLatched = true;
+#if ROLE == ROLE_MASTER
+  runPending = false;
+#endif
   faultM1 = f1 || o1;
   faultM2 = f2 || o2;
   faultOC = o1 || o2;
@@ -239,6 +254,13 @@ static void linkService() {
     }
   }
 
+  // auto-start: only when every slave answers in both directions and nothing is faulted
+  if (runPending) {
+    bool all = !faultLatched && remoteFault == 0;
+    for (uint8_t k = 0; k < NUM_SLAVES; k++) if (!slaveHealthy(k)) all = false;
+    if (all) { run = true; runPending = false; autoRunMsg = true; }
+  }
+
   // 2) faults: a slave reports one, or a link is lost while running. Both latch.
   //    "Link lost" covers both directions: no status arriving here (cable from the slave), or the
   //    slave saying it hears no commands (cable to the slave).
@@ -249,6 +271,7 @@ static void linkService() {
     if (run && !up)                                               remoteFault |= (uint8_t)(4 << k);
   }
   if (remoteFault != before) run = false;          // all six motors ramp down
+  if (remoteFault) runPending = false;             // a fault cancels a waiting auto-start; it does not restart after r
 
   // 3) clearing: r asked for it. Done once every link is up and no slave reports a fault.
   if (clearTries > 0) {
@@ -348,7 +371,13 @@ static uint8_t btBadRawLen = 0;
 uint16_t btBytes = 0, btBad = 0;             // bytes received / lines rejected (wrap at 65535), shown by joy
 uint32_t lastMsgMs = 0;                      // when the last valid message arrived
 float    joyStaleS = 0.0f;                   // joyStale=: seconds with no message before a held stick is stopped (0 = never)
-float    joyLastRpm = 0.0f;
+float    joyLastL = 0.0f, joyLastR = 0.0f;   // last left / right output sent (legacy mode: both = the one speed)
+bool     joyForce = true;                    // apply the next message even if unchanged
+float    driveS = 0.0f;                      // spin share of the last drive calculation (for the 'drive' query)
+float    pctSpin   = 0.75f;                  // speed at a full-right / full-left stick, as a fraction of rpmMax (0.1..1)
+float    joyCurve  = 2.0f;                   // stick radius -> speed: speed = radius^joyCurve (1 = linear)
+float    spinCurve = 2.0f;                   // forward/back -> spin blend: spin share = turn^spinCurve (1 = linear)
+float    joyDead   = 5.0f;                   // dead band around the centre, percent of the radius
 static char     btBuf[BT_LINE_MAX];
 static uint8_t  btLen = 0;
 static uint32_t btLastByteMs = 0;
@@ -379,6 +408,85 @@ static float joyToRpm(int y) {
   return y < 0 ? -r : r;
 }
 
+static float curvePow(float v, float e) {          // v in 0..1. Squares and cubes avoid the slow powf on the AVR
+  if (e == 1.0f) return v;
+  if (e == 2.0f) return v * v;
+  if (e == 3.0f) return v * v * v;
+  return powf(v, e);
+}
+
+// Drive mode: stick (x, y, -100..100) -> left and right speed, rpm.
+//   magnitude = rpmMax * radius^joyCurve                        (radius 0..1, after the dead band)
+//   turn      = |x| / (|x| + |y|)   0 = straight forward/back, 0.5 = 45 degrees, 1 = sideways
+//   spin      = turn^spinCurve      the share of the way toward a spin on the spot
+//   left  = magnitude * ((1 - spin) * dir + spin * pctSpin * side)
+//   right = magnitude * ((1 - spin) * dir - spin * pctSpin * side)       dir = sign(y), side = sign(x)
+// (no sine, cosine or atan, which are slow on the AVR; the 45 degree point is exact)
+static void joyDrive(int x, int y, float& L, float& R) {
+  L = 0.0f; R = 0.0f; driveS = 0.0f;
+  float fx = x * 0.01f, fy = y * 0.01f;
+  float r = sqrtf(fx * fx + fy * fy);
+  float dead = joyDead * 0.01f;
+  if (r <= dead || r <= 0.0f) return;
+  float rr = (r - dead) / (1.0f - dead);
+  if (rr > 1.0f) rr = 1.0f;
+  float ax = fabsf(fx), ay = fabsf(fy);
+  float s = curvePow(ax / (ax + ay), spinCurve);
+  float dir  = fy > 0.0f ? 1.0f : (fy < 0.0f ? -1.0f : 0.0f);
+  float side = fx > 0.0f ? 1.0f : (fx < 0.0f ? -1.0f : 0.0f);
+  float top  = motor[0].s.rpmMax * curvePow(rr, joyCurve);
+  float a = (1.0f - s) * dir, b = s * pctSpin * side;
+  L = top * (a + b);
+  R = top * (a - b);
+  driveS = s;
+}
+
+// Left motors: M1 and slave L (M3, M5). Right motors: M2 and slave R (M4, M6).
+static void applyDrive(float L, float R) {
+  rpmTarget[0] = constrain(L, -motor[0].s.rpmMax, motor[0].s.rpmMax);
+  rpmTarget[1] = constrain(R, -motor[1].s.rpmMax, motor[1].s.rpmMax);
+  for (uint8_t k = 0; k < NUM_SLAVES; k++) {
+    remoteRpm[2 * k]     = constrain(L, -motor[0].s.rpmMax, motor[0].s.rpmMax);   // the slave clamps to its own limit too
+    remoteRpm[2 * k + 1] = constrain(R, -motor[0].s.rpmMax, motor[0].s.rpmMax);
+  }
+}
+
+static void joyOutput(float L, float R) {
+  if (driveMode) applyDrive(L, R);
+  else           applyTargets(L);                    // sel=1..6, b, a: the stick's Y sets one speed for the selected motors
+}
+
+static void joyStop() {                              // zero what the joystick set, once
+  if (joyOn && (joyLastL != 0.0f || joyLastR != 0.0f)) { joyLastL = 0.0f; joyLastR = 0.0f; joyOutput(0.0f, 0.0f); }
+}
+
+// pctSpin, joyCurve, spinCurve, joyDead: set by name=value, read by typing the name.
+struct JoyVar { const char* name; float* v; float lo, hi; };
+const JoyVar JOYVARS[] = {
+  {"pctSpin",   &pctSpin,   0.1f, 1.0f},
+  {"joyCurve",  &joyCurve,  1.0f, 4.0f},
+  {"spinCurve", &spinCurve, 1.0f, 4.0f},
+  {"joyDead",   &joyDead,   0.0f, 30.0f},
+};
+const uint8_t NUM_JOYVARS = sizeof(JOYVARS) / sizeof(JOYVARS[0]);
+
+static bool joyVarQuery(const char* name) {
+  for (uint8_t k = 0; k < NUM_JOYVARS; k++) {
+    if (strcmp(name, JOYVARS[k].name) == 0) { Serial.print(name); Serial.print(F(" = ")); Serial.println(*JOYVARS[k].v, 2); return true; }
+  }
+  return false;
+}
+static bool joyVarSet(const char* name, float v) {
+  for (uint8_t k = 0; k < NUM_JOYVARS; k++) {
+    if (strcmp(name, JOYVARS[k].name) == 0) {
+      *JOYVARS[k].v = constrain(v, JOYVARS[k].lo, JOYVARS[k].hi);
+      joyForce = true;                               // the next stick message is recalculated
+      return joyVarQuery(name);
+    }
+  }
+  return false;
+}
+
 static void btLine() {
   btBuf[btLen] = '\0';
   int x, y;
@@ -390,8 +498,10 @@ static void btLine() {
   if (btLen > 0 && parseJoystick(btBuf, x, y)) {
     joyX = x; joyY = y; joyFresh = true; joyLowTicks = 0; joyEverMsg = true; lastMsgMs = millis();   // a message proves the link is up
     if (joyOn) {
-      float r = joyToRpm(y);
-      if (r != joyLastRpm) { joyLastRpm = r; applyTargets(r); }
+      float L, R;
+      if (driveMode) joyDrive(x, y, L, R);
+      else           L = R = joyToRpm(y);
+      if (joyForce || L != joyLastL || R != joyLastR) { joyForce = false; joyLastL = L; joyLastR = R; joyOutput(L, R); }
     }
   }
   btLen = 0;
@@ -422,14 +532,14 @@ static void btHeartbeat() {
   }
   if (joyLowTicks >= JOY_LOST_TICKS && joyFresh) {
     joyFresh = false; joyX = 0; joyY = 0;
-    if (joyOn && joyLastRpm != 0.0f) { joyLastRpm = 0.0f; applyTargets(0.0f); }
+    joyStop();
   }
 #endif
   // Optional: a half-open Bluetooth link can leave STATE high with nobody there. If joyStale > 0,
   // a stick held away from centre with no message for that long is stopped. Off by default,
   // because the app sends nothing while the stick is held still.
-  if (joyStaleS > 0.0f && joyOn && joyLastRpm != 0.0f && (millis() - lastMsgMs) > (uint32_t)(joyStaleS * 1000.0f)) {
-    joyLastRpm = 0.0f; joyX = 0; joyY = 0; applyTargets(0.0f);
+  if (joyStaleS > 0.0f && joyOn && (joyLastL != 0.0f || joyLastR != 0.0f) && (millis() - lastMsgMs) > (uint32_t)(joyStaleS * 1000.0f)) {
+    joyX = 0; joyY = 0; joyStop();
   }
 }
 #endif
@@ -518,6 +628,7 @@ void slowTask(uint8_t slice) {
 #if ROLE == ROLE_MASTER
     if (remoteFault) { printRemoteFault(); return; }
     if (remoteClearedMsg) { remoteClearedMsg = false; Serial.println(F("remote fault cleared. <enter> to run")); return; }
+    if (autoRunMsg) { autoRunMsg = false; Serial.println(F("all slaves answering: run = 1 (auto-start)")); return; }
 #endif
     plotBusy = plotOn && printJob == JOB_NONE;
   }
@@ -558,6 +669,7 @@ const Var VARS[] = {
 const uint8_t NUM_VARS = sizeof(VARS) / sizeof(VARS[0]);
 
 static void printSel() {
+  if (driveMode) { Serial.print(F("d (drive: L=M1,3,5 R=M2,4,6)")); return; }
   if (sel == SEL_ALL && NUM_SEL > NUM_MOTORS) { Serial.print(F("all")); return; }
   bool first = true;
   for (uint8_t i = 0; i < NUM_SEL; i++) {
@@ -633,6 +745,14 @@ static bool queryVariable(const char* name) {
     Serial.print(F(" \""));
     for (uint8_t i = 0; i < btBadRawLen; i++) Serial.print((btBadRaw[i] >= 32 && btBadRaw[i] < 127) ? (char)btBadRaw[i] : '.');
     Serial.println(F("\""));
+    return true;
+  }
+  if (joyVarQuery(name)) return true;
+  if (strcmp(name, "drive") == 0) {
+    Serial.print(F("drive ")); Serial.print(driveMode ? F("on") : F("off"));
+    Serial.print(F(" L=")); Serial.print(joyLastL, 1); Serial.print(F(" R=")); Serial.print(joyLastR, 1);
+    Serial.print(F(" X=")); Serial.print(joyX); Serial.print(F(" Y=")); Serial.print(joyY);
+    Serial.print(F(" spin=")); Serial.println(driveS, 2);
     return true;
   }
   if (strcmp(name, "joyStale") == 0) {
@@ -748,6 +868,8 @@ static bool helpLine(uint8_t i) {
     case 8: Serial.println(F("totalA= total current budget, amps (0 = off)")); return true;
     case 9: Serial.println(F("joy=1|0 HC-05 joystick Y sets rpm (joy shows)")); return true;
     case 10: Serial.println(F("joyStale= s, stop a held stick after s without msgs")); return true;
+    case 11: Serial.println(F("sel=d joystick drive: L=M1,3,5 R=M2,4,6 (drive)")); return true;
+    case 12: Serial.println(F("pctSpin= joyCurve= spinCurve= joyDead= (percent)")); return true;
 #endif
 #if ROLE == ROLE_SLAVE
     case 7: Serial.println(F("SLAVE: run and speed come from the master")); return true;
@@ -799,6 +921,7 @@ static void handleCommand(char* cmd) {
 #endif
     if (faultLatched) { Serial.println(F("fault latched, send r")); return; }
 #if ROLE == ROLE_MASTER
+    runPending = false;                                    // typing <enter> always cancels a waiting auto-start
     if (remoteFault) { Serial.println(F("fault latched, send r")); return; }
     if (!run) {                                            // starting: every slave must be answering
       for (uint8_t k = 0; k < NUM_SLAVES; k++) {
@@ -836,17 +959,25 @@ static void handleCommand(char* cmd) {
     const char* name = cmd;
     const char* val = eq + 1;
     if (strcmp(name, "sel") == 0) {
+      bool wantDrive = false;
       if (*val >= '1' && *val < (char)('1' + NUM_SEL) && val[1] == '\0') sel = (uint8_t)(1 << (*val - '1'));
       else if (*val == 'b' && val[1] == '\0') sel = 0x03;
       else if (*val == 'a' && val[1] == '\0') sel = SEL_ALL;
+#if ROLE == ROLE_MASTER
+      else if (*val == 'd' && val[1] == '\0') { sel = SEL_ALL; wantDrive = true; }    // joystick drive mode; typed rpm goes to all
+#endif
       else {
 #if ROLE == ROLE_MASTER
-        Serial.println(F("sel=1..6, sel=b (1+2) or sel=a (all)"));
+        Serial.println(F("sel=1..6, b (1+2), a (all) or d (drive)"));
 #else
         Serial.println(F("sel=1, sel=2 or sel=b"));
 #endif
         return;
       }
+      driveMode = wantDrive;
+#if ROLE == ROLE_MASTER
+      joyForce = true;                       // the next stick message is applied in the new mode
+#endif
       Serial.print(F("motor selection = ")); printSel(); Serial.println();
 #if ROLE == ROLE_MASTER
     } else if (strcmp(name, "totalA") == 0) {
@@ -854,11 +985,13 @@ static void handleCommand(char* cmd) {
       Serial.print(F("totalA = ")); Serial.println(totalA, 1);
     } else if (strcmp(name, "joy") == 0) {
       joyOn = (atof(val) != 0.0);
-      joyLastRpm = -1.0e9f;                 // the next joystick message is applied
+      joyForce = true;                      // the next joystick message is applied
       Serial.println(joyOn ? F("joystick on") : F("joystick off"));
     } else if (strcmp(name, "joyStale") == 0) {
       joyStaleS = constrain((float)atof(val), 0.0f, 3600.0f);
       Serial.print(F("joyStale = ")); Serial.print(joyStaleS, 1); Serial.println(F(" s (0 = off)"));
+    } else if (joyVarSet(name, (float)atof(val))) {
+      // pctSpin, joyCurve, spinCurve or joyDead: the reply was printed
 #endif
     } else if (strcmp(name, "rpm") == 0) {
       setTargets(atof(val));
@@ -922,7 +1055,17 @@ void setup() {
 
   for (uint8_t i = 0; i < NUM_MOTORS; i++) motor[i].begin();
 
+#if ROLE == ROLE_STANDALONE
+  run = (START_RUNNING != 0);
+#endif
 #if ROLE == ROLE_MASTER
+#if START_IN_DRIVE
+  driveMode = true; sel = SEL_ALL;
+  Serial.println(F("start in drive mode (sel=d)"));
+#endif
+#if START_RUNNING
+  Serial.println(F("auto-start: run switches on when every slave answers"));
+#endif
 #if SLAVES_CONNECTED > 1
   Serial1.begin(115200);
 #endif

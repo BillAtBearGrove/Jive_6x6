@@ -31,7 +31,7 @@ struct MotorSettings {
   // ---- time-based settings ----
   float rampCountsPerSec = 312.5f;   // output ramp, normal running AND shutdown
                                      // (your 0.25 counts per 0.8 ms step)
-  float rpmRampPerSec    = 6250.0f;  // speed-command ramp (your 5 rpm per 0.8 ms step)
+  float rpmRampPerSec    = 200.0f;   // speed-command ramp, rpm per second (200 = 0 to 150 rpm in 0.75 s)
   float currentTauS      = 1.6f;     // current filter time constant (your filt=0.0005 at 0.8 ms)
                                      // used only by the rpm estimate; lower it if you want a faster estimate
 
