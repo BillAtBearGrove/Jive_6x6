@@ -1,0 +1,23 @@
+#######################################
+# Syntax Coloring Map For SliceScheduler
+#######################################
+
+#######################################
+# Datatypes (KEYWORD1)
+#######################################
+
+SliceScheduler	KEYWORD1
+
+#######################################
+# Methods and Functions (KEYWORD2)
+#######################################
+
+addTask	KEYWORD2
+addSlicedTask	KEYWORD2
+begin	KEYWORD2
+run	KEYWORD2
+maxLateUs	KEYWORD2
+maxRunUs	KEYWORD2
+overrunCount	KEYWORD2
+resetStats	KEYWORD2
+taskCount	KEYWORD2
