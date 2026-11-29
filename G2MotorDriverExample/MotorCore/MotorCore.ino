@@ -40,6 +40,7 @@ const uint32_t SLOW_US   = 100000UL;
 const float    FAST_S    = FAST_US   * 1.0e-6f;
 const float    MEDIUM_S  = MEDIUM_US * 1.0e-6f;
 const uint8_t  MEDIUM_SLICES = 3;
+const uint8_t  SLOW_SLICES   = 10;     // 10 ms apart
 
 SliceScheduler sched;
 int8_t idFast = -1, idMedium = -1, idSlow = -1;
@@ -51,6 +52,7 @@ float rpmTarget[NUM_MOTORS] = {0.0f, 0.0f};
 
 bool    run = false;            // <enter> toggles
 bool    plotOn = false;
+bool    plotBusy = false;       // a plot line is part-way out
 uint8_t sel = 0x03;             // motors the commands apply to: bit0 = M1, bit1 = M2
 bool    faultLatched = false;
 bool    faultM1 = false, faultM2 = false;
@@ -118,34 +120,49 @@ void mediumTask(uint8_t slice) {
     case 1: runMotor(1); break;
     case 2:
       if (printJob != JOB_NONE) pumpOutput();   // one short line per 10 ms
-      else readSerial();                        // new commands wait until it is done
+      else if (!plotBusy) readSerial();         // commands wait for a job or a plot line to finish
       break;
   }
 }
 
-static void plotter() {
-  Serial.print(F("I1:"));  Serial.print(motor[0].amps(), 3);
-  Serial.print(F(",I2:")); Serial.print(motor[1].amps(), 3);
-  Serial.print(F(",r1:")); Serial.print(motor[0].rpmEst(), 1);
-  Serial.print(F(",r2:")); Serial.print(motor[1].rpmEst(), 1);
-  Serial.print(F(",c1:")); Serial.print(motor[0].cmd());
-  Serial.print(F(",c2:")); Serial.print(motor[1].cmd());
-  Serial.println();
+// Plot line, one field per slow slice (slices 0..5 of 10, i.e. 10 ms apart).
+// The values are copied at slice 0 so all six belong to the same instant.
+// While a line is in progress plotBusy blocks command input, so a command
+// reply can never land in the middle of a plot line.
+static void plotSlice(uint8_t slice) {
+  static float I1, I2, r1, r2;
+  static int   c1, c2;
+  switch (slice) {
+    case 0:
+      I1 = motor[0].amps();   I2 = motor[1].amps();
+      r1 = motor[0].rpmEst(); r2 = motor[1].rpmEst();
+      c1 = motor[0].cmd();    c2 = motor[1].cmd();
+      Serial.print(F("I1:"));  Serial.print(I1, 3);  break;
+    case 1: Serial.print(F(",I2:")); Serial.print(I2, 3); break;
+    case 2: Serial.print(F(",r1:")); Serial.print(r1, 1); break;
+    case 3: Serial.print(F(",r2:")); Serial.print(r2, 1); break;
+    case 4: Serial.print(F(",c1:")); Serial.print(c1);    break;
+    case 5: Serial.print(F(",c2:")); Serial.println(c2);  plotBusy = false; break;
+  }
 }
 
-void slowTask() {
-  if (statsResetPending) {           // after a 't' has finished printing
-    sched.resetStats();
-    statsResetPending = false;
+// Slow task: 100 ms period, 10 slices. Slice 0 does housekeeping and starts a plot line.
+void slowTask(uint8_t slice) {
+  if (slice == 0) {
+    if (statsResetPending) {           // after a 't' has finished printing
+      sched.resetStats();
+      statsResetPending = false;
+    }
+    if (faultLatched) {
+      Serial.print(F("FAULT"));
+      if (faultM1) Serial.print(F(" M1"));
+      if (faultM2) Serial.print(F(" M2"));
+      Serial.println(F(" - send r to clear"));
+      return;
+    }
+    plotBusy = plotOn && printJob == JOB_NONE;
   }
-  if (faultLatched) {
-    Serial.print(F("FAULT"));
-    if (faultM1) Serial.print(F(" M1"));
-    if (faultM2) Serial.print(F(" M2"));
-    Serial.println(F(" - send r to clear"));
-    return;
-  }
-  if (plotOn && printJob == JOB_NONE) plotter();
+  if (plotBusy) plotSlice(slice);
 }
 
 // ------------------------------------------------------------------ commands
@@ -358,7 +375,7 @@ void setup() {
 
   idFast   = sched.addTask(fastTask, FAST_US);
   idMedium = sched.addSlicedTask(mediumTask, MEDIUM_US, MEDIUM_SLICES, 1000);   // 1 ms phase: off the fast ticks
-  idSlow   = sched.addTask(slowTask, SLOW_US, 5000);
+  idSlow   = sched.addSlicedTask(slowTask, SLOW_US, SLOW_SLICES, 5000);
   if (idFast < 0 || idMedium < 0 || idSlow < 0) {
     md.disableDrivers();
     Serial.println(F("scheduler setup failed"));
