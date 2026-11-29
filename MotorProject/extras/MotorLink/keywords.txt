@@ -1,0 +1,29 @@
+#######################################
+# Syntax Coloring Map For MotorLink
+#######################################
+
+MotorLink	KEYWORD1
+LinkCommand	KEYWORD1
+LinkStatus	KEYWORD1
+
+sendCommand	KEYWORD2
+sendStatus	KEYWORD2
+poll	KEYWORD2
+command	KEYWORD2
+status	KEYWORD2
+linkOk	KEYWORD2
+msSinceLast	KEYWORD2
+everReceived	KEYWORD2
+goodPackets	KEYWORD2
+badPackets	KEYWORD2
+skippedSends	KEYWORD2
+setRpmLimit	KEYWORD2
+setCurrentLimit	KEYWORD2
+
+LINK_CMD_CLEAR_FAULT	LITERAL1
+LINK_ST_FAULT	LITERAL1
+LINK_ST_OVERCURRENT	LITERAL1
+LINK_ST_M1	LITERAL1
+LINK_ST_M2	LITERAL1
+LINK_ST_LIMITING	LITERAL1
+LINK_NO_BUDGET	LITERAL1

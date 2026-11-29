@@ -1,14 +1,26 @@
 // MotorCore: speed control for two motors on one Arduino Mega with one
-// Dual G2 High-Power Motor Shield 24v18. The same sketch is meant to run on
-// all three Megas (the master has its own shield too). Joystick, Bluetooth and
-// the master/slave link get added later.
+// Dual G2 High-Power Motor Shield 24v18. The same sketch runs on all three Megas
+// (the master has its own shield too). Joystick and Bluetooth get added later.
 //
-// Needs the SliceScheduler library, the Pololu DualG2HighPowerMotorShield
-// library, and the PID.h / PID.cpp / MotorChannel.* files in this folder.
+// ROLE (set below, one line):
+//   ROLE_STANDALONE  one board on its own, as before. Speed comes from the serial commands.
+//   ROLE_SLAVE       takes speed targets and current budgets from the master on Serial3
+//                    (TX3 = pin 14, RX3 = pin 15) and reports its currents and faults back.
+//                    If the master goes quiet for 100 ms it ramps to 0 rpm.
+//   ROLE_MASTER      runs its own two motors (M1, M2) and sends commands to slave 1 on Serial2
+//                    (TX2 = 16, RX2 = 17) and slave 2 on Serial1 (TX1 = 18, RX1 = 19):
+//                    M3, M4 = slave 1 L, R and M5, M6 = slave 2 L, R. Crossed wiring: master TX
+//                    to slave RX and master RX to slave TX, common GND.
+//                    Any fault (a driver fault or overcurrent trip on any board, or a lost link
+//                    while running) ramps all six motors to 0. Clear it with r on the master.
+//
+// Needs the Pololu DualG2HighPowerMotorShield library installed in the Arduino IDE. Everything
+// else is in the src/ folder next to this file: MotorChannel.*, PID.*, SliceScheduler/ and
+// MotorLink/ (the IDE compiles src/ and its subfolders along with the sketch).
 //
 // Tasks (change the three periods below to change the rates):
 //   fast   2 ms   fault check, both current readings and their filtering, overcurrent trip
-//   medium 10 ms  split into 3 slices:  M1 control | M2 control | serial commands
+//   medium 10 ms  split into 4 slices:  link | M1 control | M2 control | serial commands
 //   slow   100 ms plotting, fault message
 //
 // Serial commands (115200 baud, send with Newline):
@@ -26,12 +38,40 @@
 //                  separate from the limit: keep trip well above limit.
 //   m  measure     p  plot on/off     t  task timing     r  clear a latched fault     h  help
 //   Type any setting's name on its own (Kp, limitA, tau, rpm, sel ...) to read its value.
+// Master only: sel=1..6 picks one motor (3-6 are on the slaves), sel=a picks all six, and
+//   totalA= sets the total current budget for all six motors in amps (0 = off). The budget is
+//   shared by giving each motor its own measured current plus an equal share of the headroom.
+//   Settings such as Kp or limitA belong to the board they are typed into: tune a slave's
+//   motors on that slave's USB port. On a slave, run and speed come from the master.
 // m, t and h print one short line every 10 ms (never more than the Mega's 64-byte
 // serial buffer holds), so they cannot hold up the fast task.
 
-#include <DualG2HighPowerMotorShield.h>
-#include <SliceScheduler.h>
-#include "MotorChannel.h"
+// ---- DO NOT EDIT these three numbers. They must all be different. Edit only the ROLE line below.
+#define ROLE_STANDALONE 0
+#define ROLE_MASTER     1
+#define ROLE_SLAVE      2
+// ---- Edit these two lines:
+#ifndef ROLE
+#define ROLE ROLE_MASTER        // <<< this board's role: ROLE_STANDALONE, ROLE_MASTER or ROLE_SLAVE
+#endif
+#ifndef SLAVES_CONNECTED
+#define SLAVES_CONNECTED 1          // <<< master only: how many slaves are wired up, 1 or 2
+#endif
+// ---- checks (a wrong setting stops here with a clear message instead of a confusing compile error)
+#if (ROLE_STANDALONE == ROLE_MASTER) || (ROLE_MASTER == ROLE_SLAVE) || (ROLE_STANDALONE == ROLE_SLAVE)
+#error "ROLE_STANDALONE, ROLE_MASTER and ROLE_SLAVE must be three different numbers (0, 1, 2). Change only the '#define ROLE ...' line."
+#endif
+#if (ROLE != ROLE_STANDALONE) && (ROLE != ROLE_MASTER) && (ROLE != ROLE_SLAVE)
+#error "ROLE must be ROLE_STANDALONE, ROLE_MASTER or ROLE_SLAVE."
+#endif
+#if (SLAVES_CONNECTED < 1) || (SLAVES_CONNECTED > 2)
+#error "SLAVES_CONNECTED must be 1 or 2."
+#endif
+
+#include <DualG2HighPowerMotorShield.h>   // installed Arduino library
+#include "src/SliceScheduler/SliceScheduler.h"   // everything of ours lives in this sketch's src folder
+#include "src/MotorLink/MotorLink.h"             // (the IDE builds src and its subfolders automatically)
+#include "src/MotorChannel.h"
 
 // Uncomment the version corresponding with the version of your shield.
 //DualG2HighPowerMotorShield24v14 md;
@@ -45,9 +85,10 @@ const uint32_t MEDIUM_US = 10000UL;
 const uint32_t SLOW_US   = 100000UL;
 const float    FAST_S    = FAST_US   * 1.0e-6f;
 const float    MEDIUM_S  = MEDIUM_US * 1.0e-6f;
-const uint8_t  MEDIUM_SLICES = 3;
+const uint8_t  MEDIUM_SLICES = 4;
 const uint8_t  SLOW_SLICES   = 10;     // 10 ms apart
 const int      TX_ROOM       = 58;     // free TX bytes needed before a line is printed (longest line is about 55)
+const uint32_t LINK_TIMEOUT_MS = 100;  // no valid packet for this long = link lost
 
 SliceScheduler sched;
 int8_t idFast = -1, idMedium = -1, idSlow = -1;
@@ -57,13 +98,45 @@ const uint8_t NUM_MOTORS = 2;
 MotorChannel motor[NUM_MOTORS];
 float rpmTarget[NUM_MOTORS] = {0.0f, 0.0f};
 
-bool    run = false;            // <enter> toggles
+#if ROLE == ROLE_MASTER
+const uint8_t NUM_SLAVES = SLAVES_CONNECTED;      // 1 or 2 (slave 1 = Serial2, slave 2 = Serial1)
+const uint8_t NUM_SEL    = NUM_MOTORS + 2 * NUM_SLAVES;       // M1..M6
+#else
+const uint8_t NUM_SEL    = NUM_MOTORS;
+#endif
+const uint8_t SEL_ALL = (uint8_t)((1 << NUM_SEL) - 1);
+
+bool    run = false;            // <enter> toggles (a slave is always "running": the master decides)
 bool    plotOn = false;
 bool    plotBusy = false;       // a plot line is part-way out
-uint8_t sel = 0x03;             // motors the commands apply to: bit0 = M1, bit1 = M2
+uint8_t sel = 0x03;             // motors the commands apply to: bit0 = M1 ... (master: bit5 = M6)
 bool    faultLatched = false;
 bool    faultM1 = false, faultM2 = false;
 bool    faultOC = false;        // the latched fault is the software overcurrent trip
+
+#if ROLE == ROLE_MASTER
+// Master only. M3, M4 = slave 1 (L, R), M5, M6 = slave 2 (L, R).
+MotorLink slaveLink[NUM_SLAVES] = {
+  MotorLink(Serial2, LINK_TIMEOUT_MS)
+#if SLAVES_CONNECTED > 1
+  , MotorLink(Serial1, LINK_TIMEOUT_MS)
+#endif
+};
+float   remoteRpm[2 * NUM_SLAVES] = {0};               // speed targets of the slave motors
+float   slaveAmps[2 * NUM_SLAVES] = {0};               // their last reported fast currents
+uint8_t slaveFlags[NUM_SLAVES] = {0};                  // their last reported status flags
+float   lastBudget[NUM_SEL] = {0};                     // budgets sent last time, amps
+float   totalA = 0.0f;                                 // total current budget, amps. 0 = off
+const float BUDGET_MIN_A = 1.0f;                       // no motor is budgeted below this
+uint8_t remoteFault = 0;        // latched: bit k = slave k reported a fault, bit 2+k = link to slave k lost
+uint8_t clearReq = 0;           // command packets still to carry the "clear fault" flag
+uint8_t clearTries = 0;         // link passes left to wait for the remote faults to go away
+bool    remoteClearedMsg = false;
+bool    clearFailedMsg = false;
+#endif
+#if ROLE == ROLE_SLAVE
+MotorLink masterLink(Serial3, LINK_TIMEOUT_MS);
+#endif
 
 // Multi-line output (m, t, h) is printed one line per medium-task pass.
 const uint8_t JOB_NONE = 0, JOB_MEASURE = 1, JOB_TIMING = 2, JOB_HELP = 3;
@@ -121,6 +194,118 @@ void fastTask() {
 
 static void readSerial();
 static void pumpOutput();
+static void clearFault();
+
+#if ROLE == ROLE_MASTER
+// ---- master link service, medium slice 0 ----
+// Each motor's budget is its own measured current plus an equal share of whatever headroom
+// the total budget has left. If the six together are over the total, every motor is pulled
+// down by the same amount, and the sum settles at totalA. With totalA = 0 there is no budget.
+static void computeBudgets() {
+  float I[NUM_SEL];
+  I[0] = motor[0].ampsFast();
+  I[1] = motor[1].ampsFast();
+  for (uint8_t i = 0; i < 2 * NUM_SLAVES; i++) I[NUM_MOTORS + i] = slaveAmps[i];
+  float head = 0.0f;
+  if (totalA > 0.0f) {
+    float sum = 0.0f;
+    for (uint8_t i = 0; i < NUM_SEL; i++) sum += I[i];
+    head = (totalA - sum) / (float)NUM_SEL;
+  }
+  for (uint8_t i = 0; i < NUM_SEL; i++) {
+    float b = LINK_NO_BUDGET;
+    if (totalA > 0.0f) {
+      b = I[i] + head;
+      if (b < BUDGET_MIN_A) b = BUDGET_MIN_A;
+      if (b > 900.0f) b = 900.0f;
+    }
+    lastBudget[i] = b;
+  }
+}
+
+static void linkService() {
+  // 1) what the slaves report
+  for (uint8_t k = 0; k < NUM_SLAVES; k++) {
+    if (slaveLink[k].poll() & MotorLink::GOT_STATUS) {
+      const LinkStatus& st = slaveLink[k].status();
+      slaveAmps[2 * k]     = st.amps[0];
+      slaveAmps[2 * k + 1] = st.amps[1];
+      slaveFlags[k]        = st.flags;
+    }
+  }
+
+  // 2) faults: a slave reports one, or a link is lost while running. Both latch.
+  uint8_t before = remoteFault;
+  for (uint8_t k = 0; k < NUM_SLAVES; k++) {
+    bool up = slaveLink[k].linkOk();
+    if (up && (slaveFlags[k] & LINK_ST_FAULT)) remoteFault |= (uint8_t)(1 << k);
+    if (run && !up)                            remoteFault |= (uint8_t)(4 << k);
+  }
+  if (remoteFault != before) run = false;          // all six motors ramp down
+
+  // 3) clearing: r asked for it. Done once every link is up and no slave reports a fault.
+  if (clearTries > 0) {
+    clearTries--;
+    bool ok = true;
+    for (uint8_t k = 0; k < NUM_SLAVES; k++) {
+      if (!slaveLink[k].linkOk() || (slaveFlags[k] & LINK_ST_FAULT)) ok = false;
+    }
+    if (ok && clearReq == 0) {
+      remoteFault = 0;
+      clearTries = 0;
+      remoteClearedMsg = true;
+    } else if (clearTries == 0) {
+      clearFailedMsg = true;                       // gave up after 1 s: still faulted, or a slave not answering
+    }
+  }
+
+  // 4) budgets and commands
+  computeBudgets();
+  for (uint8_t i = 0; i < NUM_MOTORS; i++) motor[i].setBudgetLimit(lastBudget[i]);
+  bool go = run && !faultLatched && remoteFault == 0;
+  for (uint8_t k = 0; k < NUM_SLAVES; k++) {
+    LinkCommand c;
+    c.rpm[0]     = go ? remoteRpm[2 * k]     : 0.0f;
+    c.rpm[1]     = go ? remoteRpm[2 * k + 1] : 0.0f;
+    c.budgetA[0] = lastBudget[NUM_MOTORS + 2 * k];
+    c.budgetA[1] = lastBudget[NUM_MOTORS + 2 * k + 1];
+    c.flags      = clearReq > 0 ? LINK_CMD_CLEAR_FAULT : 0;
+    slaveLink[k].sendCommand(c);                   // skipped, never blocked, if the TX buffer is full
+  }
+  if (clearReq > 0) clearReq--;
+}
+#endif
+
+#if ROLE == ROLE_SLAVE
+// ---- slave link service, medium slice 0 ----
+static void linkService() {
+  if (masterLink.poll() & MotorLink::GOT_COMMAND) {
+    const LinkCommand& c = masterLink.command();
+    for (uint8_t i = 0; i < NUM_MOTORS; i++) {
+      rpmTarget[i] = c.rpm[i];
+      motor[i].setBudgetLimit(c.budgetA[i]);
+    }
+    if ((c.flags & LINK_CMD_CLEAR_FAULT) && faultLatched && Serial.availableForWrite() >= TX_ROOM) clearFault();
+  }
+  if (!masterLink.linkOk()) {                      // failsafe: no master, no speed
+    for (uint8_t i = 0; i < NUM_MOTORS; i++) rpmTarget[i] = 0.0f;
+  }
+  run = !faultLatched;                             // the master decides the speed, so always "running"
+
+  LinkStatus st;
+  st.amps[0] = motor[0].ampsFast();
+  st.amps[1] = motor[1].ampsFast();
+  st.flags = 0;
+  if (faultLatched) {
+    st.flags |= LINK_ST_FAULT;
+    if (faultOC) st.flags |= LINK_ST_OVERCURRENT;
+    if (faultM1) st.flags |= LINK_ST_M1;
+    if (faultM2) st.flags |= LINK_ST_M2;
+  }
+  if (motor[0].limitFrac() < 0.98f || motor[1].limitFrac() < 0.98f) st.flags |= LINK_ST_LIMITING;
+  masterLink.sendStatus(st);
+}
+#endif
 
 static void runMotor(uint8_t i) {
   if (faultLatched) return;
@@ -129,12 +314,17 @@ static void runMotor(uint8_t i) {
   driveMotor(i, motor[i].cmd());
 }
 
-// Medium task, three slices 3.33 ms apart. Each motor still runs every 10 ms.
+// Medium task, four slices 2.5 ms apart. Each motor still runs every 10 ms.
 void mediumTask(uint8_t slice) {
   switch (slice) {
-    case 0: runMotor(0); break;
-    case 1: runMotor(1); break;
-    case 2:
+    case 0:
+#if ROLE != ROLE_STANDALONE
+      linkService();
+#endif
+      break;
+    case 1: runMotor(0); break;
+    case 2: runMotor(1); break;
+    case 3:
       // Print or read a command only when a whole line fits in the TX buffer
       // (empty = 63 free bytes), so a print can never block this slice.
       if (Serial.availableForWrite() < TX_ROOM) break;
@@ -168,6 +358,15 @@ static void plotSlice(uint8_t slice) {
   }
 }
 
+#if ROLE == ROLE_MASTER
+static void printRemoteFault() {
+  Serial.print(F("FAULT"));
+  for (uint8_t k = 0; k < NUM_SLAVES; k++) if (remoteFault & (1 << k))       { Serial.print(F(" S")); Serial.print(k + 1); }
+  for (uint8_t k = 0; k < NUM_SLAVES; k++) if (remoteFault & (4 << k))       { Serial.print(F(" LINK S")); Serial.print(k + 1); }
+  Serial.println(F(" - send r to clear"));
+}
+#endif
+
 // Slow task: 100 ms period, 10 slices. Slice 0 does housekeeping and starts a plot line.
 void slowTask(uint8_t slice) {
   if (slice == 0) {
@@ -183,8 +382,16 @@ void slowTask(uint8_t slice) {
       Serial.println(F(" - send r to clear"));
       return;
     }
+#if ROLE == ROLE_MASTER
+    if (remoteFault) { printRemoteFault(); return; }
+    if (remoteClearedMsg) { remoteClearedMsg = false; Serial.println(F("remote fault cleared. <enter> to run")); return; }
+#endif
     plotBusy = plotOn && printJob == JOB_NONE;
   }
+#if ROLE == ROLE_MASTER
+  if (slice == 1 && faultLatched && remoteFault) printRemoteFault();   // both at once: second line, 10 ms later
+  if (slice == 2 && clearFailedMsg) { clearFailedMsg = false; Serial.println(F("remote fault still present")); }
+#endif
   if (plotBusy) plotSlice(slice);
 }
 
@@ -218,17 +425,34 @@ const Var VARS[] = {
 const uint8_t NUM_VARS = sizeof(VARS) / sizeof(VARS[0]);
 
 static void printSel() {
-  if (sel == 0x03) Serial.print(F("1+2"));
-  else if (sel == 0x01) Serial.print(F("1"));
-  else Serial.print(F("2"));
+  if (sel == SEL_ALL && NUM_SEL > NUM_MOTORS) { Serial.print(F("all")); return; }
+  bool first = true;
+  for (uint8_t i = 0; i < NUM_SEL; i++) {
+    if (sel & (1 << i)) {
+      if (!first) Serial.print('+');
+      Serial.print(i + 1);
+      first = false;
+    }
+  }
 }
 
 static void setTargets(float rpm) {
+#if ROLE == ROLE_SLAVE
+  Serial.println(F("slave: speed comes from the master"));
+  return;
+#endif
   for (uint8_t i = 0; i < NUM_MOTORS; i++) {
     if (sel & (1 << i)) {
       rpmTarget[i] = constrain(rpm, -motor[i].s.rpmMax, motor[i].s.rpmMax);
     }
   }
+#if ROLE == ROLE_MASTER
+  for (uint8_t i = 0; i < 2 * NUM_SLAVES; i++) {
+    if (sel & (1 << (NUM_MOTORS + i))) {
+      remoteRpm[i] = constrain(rpm, -motor[0].s.rpmMax, motor[0].s.rpmMax);   // the slave clamps to its own limit too
+    }
+  }
+#endif
   Serial.print(F("rpm target = ")); Serial.print(rpm, 1);
   Serial.print(F(" on motor ")); printSel(); Serial.println();
 }
@@ -240,11 +464,25 @@ static bool queryVariable(const char* name) {
     Serial.print(F("motor selection = ")); printSel(); Serial.println();
     return true;
   }
+#if ROLE == ROLE_MASTER
+  if (strcmp(name, "rpm") == 0) {
+    Serial.print(F("rpm M1-6:"));
+    for (uint8_t i = 0; i < NUM_MOTORS; i++)     { Serial.print(' '); Serial.print(rpmTarget[i], 1); }
+    for (uint8_t i = 0; i < 2 * NUM_SLAVES; i++) { Serial.print(' '); Serial.print(remoteRpm[i], 1); }
+    Serial.println();
+    return true;
+  }
+  if (strcmp(name, "totalA") == 0) {
+    Serial.print(F("totalA = ")); Serial.println(totalA, 1);
+    return true;
+  }
+#else
   if (strcmp(name, "rpm") == 0) {
     Serial.print(F("rpm target: M1=")); Serial.print(rpmTarget[0], 1);
     Serial.print(F(" M2="));            Serial.println(rpmTarget[1], 1);
     return true;
   }
+#endif
   for (uint8_t k = 0; k < NUM_VARS; k++) {
     if (strcmp(name, VARS[k].name) == 0) {
       Serial.print(name); Serial.print(F(": M1=")); Serial.print(motor[0].s.*(VARS[k].field), 5);
@@ -258,6 +496,10 @@ static bool queryVariable(const char* name) {
 static void setVariable(const char* name, float v) {
   for (uint8_t k = 0; k < NUM_VARS; k++) {
     if (strcmp(name, VARS[k].name) == 0) {
+      if ((sel & ((1 << NUM_MOTORS) - 1)) == 0) {          // only slave motors selected
+        Serial.println(F("settings: type them on that board's USB"));
+        return;
+      }
       float val = constrain(v, VARS[k].lo, VARS[k].hi);
       for (uint8_t i = 0; i < NUM_MOTORS; i++) {
         if (sel & (1 << i)) {
@@ -276,7 +518,28 @@ static void setVariable(const char* name, float v) {
 // Each *Line() function prints ONE line shorter than 64 bytes and returns true,
 // or returns false when there are no more lines.
 static bool measureLine(uint8_t i) {
+#if ROLE == ROLE_MASTER
+  if (i >= 2 * NUM_MOTORS) {                 // links and budgets
+    uint8_t k = i - 2 * NUM_MOTORS;
+    if (k < NUM_SLAVES) {
+      Serial.print(F("S")); Serial.print(k + 1);
+      Serial.print(slaveLink[k].linkOk() ? F(" link=ok") : F(" link=DOWN"));
+      Serial.print(F(" IL=")); Serial.print(slaveAmps[2 * k], 2);
+      Serial.print(F(" IR=")); Serial.print(slaveAmps[2 * k + 1], 2);
+      Serial.print(F(" fl=")); Serial.println((int)slaveFlags[k]);
+      return true;
+    }
+    if (k == NUM_SLAVES) {
+      Serial.print(F("budget:"));
+      for (uint8_t j = 0; j < NUM_SEL; j++) { Serial.print(' '); Serial.print(lastBudget[j], 1); }
+      Serial.println();
+      return true;
+    }
+    return false;
+  }
+#else
   if (i >= 2 * NUM_MOTORS) return false;
+#endif
   if (i >= NUM_MOTORS) {                     // second pair of lines: current limiting
     uint8_t k = i - NUM_MOTORS;
     Serial.print(F("M")); Serial.print(k + 1);
@@ -317,6 +580,13 @@ static bool helpLine(uint8_t i) {
     case 4: Serial.println(F("trip= tripT=  (overcurrent trip, amps / s)")); return true;
     case 5: Serial.println(F("m measure | p plot | t timing (us) | r clear fault")); return true;
     case 6: Serial.println(F("a name alone (Kp, limitA, rpm, sel...) shows its value")); return true;
+#if ROLE == ROLE_MASTER
+    case 7: Serial.println(F("MASTER: sel=1..6|b|a (3-6 = slave motors)")); return true;
+    case 8: Serial.println(F("totalA= total current budget, amps (0 = off)")); return true;
+#endif
+#if ROLE == ROLE_SLAVE
+    case 7: Serial.println(F("SLAVE: run and speed come from the master")); return true;
+#endif
   }
   return false;
 }
@@ -358,7 +628,19 @@ static void handleCommand(char* cmd) {
   while (n > 0 && cmd[n - 1] == ' ') cmd[--n] = '\0';
 
   if (n == 0) {
+#if ROLE == ROLE_SLAVE
+    Serial.println(F("slave: run comes from the master"));
+    return;
+#endif
     if (faultLatched) { Serial.println(F("fault latched, send r")); return; }
+#if ROLE == ROLE_MASTER
+    if (remoteFault) { Serial.println(F("fault latched, send r")); return; }
+    if (!run) {                                            // starting: every slave must be answering
+      for (uint8_t k = 0; k < NUM_SLAVES; k++) {
+        if (!slaveLink[k].linkOk()) { Serial.print(F("no link to slave ")); Serial.println(k + 1); return; }
+      }
+    }
+#endif
     run = !run;
     Serial.print(F("run = ")); Serial.println(run);
   } else if (strcmp(cmd, "m") == 0) {
@@ -369,7 +651,12 @@ static void handleCommand(char* cmd) {
   } else if (strcmp(cmd, "t") == 0) {
     startJob(JOB_TIMING);
   } else if (strcmp(cmd, "r") == 0) {
+#if ROLE == ROLE_MASTER
+    if (remoteFault) { clearReq = 10; clearTries = 100; }   // asks the slaves, waits up to 1 s for them
+    if (faultLatched || !remoteFault) clearFault();
+#else
     clearFault();
+#endif
   } else if (strcmp(cmd, "h") == 0) {
     startJob(JOB_HELP);
   } else if (isNumber(cmd)) {
@@ -384,11 +671,23 @@ static void handleCommand(char* cmd) {
     const char* name = cmd;
     const char* val = eq + 1;
     if (strcmp(name, "sel") == 0) {
-      if (*val == '1') sel = 0x01;
-      else if (*val == '2') sel = 0x02;
-      else if (*val == 'b') sel = 0x03;
-      else { Serial.println(F("sel=1, sel=2 or sel=b")); return; }
+      if (*val >= '1' && *val < (char)('1' + NUM_SEL) && val[1] == '\0') sel = (uint8_t)(1 << (*val - '1'));
+      else if (*val == 'b' && val[1] == '\0') sel = 0x03;
+      else if (*val == 'a' && val[1] == '\0') sel = SEL_ALL;
+      else {
+#if ROLE == ROLE_MASTER
+        Serial.println(F("sel=1..6, sel=b (1+2) or sel=a (all)"));
+#else
+        Serial.println(F("sel=1, sel=2 or sel=b"));
+#endif
+        return;
+      }
       Serial.print(F("motor selection = ")); printSel(); Serial.println();
+#if ROLE == ROLE_MASTER
+    } else if (strcmp(name, "totalA") == 0) {
+      totalA = constrain((float)atof(val), 0.0f, 500.0f);
+      Serial.print(F("totalA = ")); Serial.println(totalA, 1);
+#endif
     } else if (strcmp(name, "rpm") == 0) {
       setTargets(atof(val));
     } else {
@@ -426,6 +725,15 @@ void setup() {
 
   Serial.println(F("SETUP START"));
   Serial.println(F("Dual G2 High Power Motor Shield, two motors"));
+#if ROLE == ROLE_MASTER
+#if SLAVES_CONNECTED > 1
+  Serial.println(F("role: MASTER, 2 slaves (Serial2, Serial1)"));
+#else
+  Serial.println(F("role: MASTER, 1 slave (Serial2)"));
+#endif
+#elif ROLE == ROLE_SLAVE
+  Serial.println(F("role: SLAVE (master on Serial3)"));
+#endif
   for (uint8_t i = 0; helpLine(i); i++) {}      // blocking prints are fine in setup()
 
   md.init();
@@ -441,6 +749,18 @@ void setup() {
   delay(2);
 
   for (uint8_t i = 0; i < NUM_MOTORS; i++) motor[i].begin();
+
+#if ROLE == ROLE_MASTER
+#if SLAVES_CONNECTED > 1
+  Serial1.begin(115200);
+#endif
+  Serial2.begin(115200);
+  for (uint8_t k = 0; k < NUM_SLAVES; k++) slaveLink[k].setCurrentLimit(100.0f);
+#endif
+#if ROLE == ROLE_SLAVE
+  Serial3.begin(115200);
+  masterLink.setRpmLimit(2.0f * motor[0].s.rpmMax);    // only a sanity check: setTarget() clamps to this board's rpmMax
+#endif
 
   idFast   = sched.addTask(fastTask, FAST_US);
   idMedium = sched.addSlicedTask(mediumTask, MEDIUM_US, MEDIUM_SLICES, 1000);   // 1 ms phase: off the fast ticks

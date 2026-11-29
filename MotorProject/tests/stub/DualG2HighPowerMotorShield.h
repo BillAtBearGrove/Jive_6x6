@@ -1,6 +1,7 @@
 // Fake Pololu driver + a simple motor model, for host tests.
 // Calling a driver function advances the fake clock by roughly what it costs on a Mega.
-#pragma once
+#ifndef DUALG2_STUB_H
+#define DUALG2_STUB_H
 #include "Arduino.h"
 
 struct Plant {
@@ -56,3 +57,4 @@ private:
     return (unsigned int)(g_plant[i].current() * 1000.0);   // integer milliamps, like the real library
   }
 };
+#endif
