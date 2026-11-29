@@ -1,0 +1,14 @@
+#######################################
+# Syntax Coloring Map For MotorLink
+#######################################
+
+MotorLink	KEYWORD1
+
+sendSetpoints	KEYWORD2
+poll	KEYWORD2
+rpmL	KEYWORD2
+rpmR	KEYWORD2
+linkOk	KEYWORD2
+msSinceLast	KEYWORD2
+goodPackets	KEYWORD2
+badPackets	KEYWORD2
