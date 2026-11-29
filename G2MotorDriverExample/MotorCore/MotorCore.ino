@@ -41,6 +41,7 @@ const float    FAST_S    = FAST_US   * 1.0e-6f;
 const float    MEDIUM_S  = MEDIUM_US * 1.0e-6f;
 const uint8_t  MEDIUM_SLICES = 3;
 const uint8_t  SLOW_SLICES   = 10;     // 10 ms apart
+const int      TX_ROOM       = 58;     // free TX bytes needed before a line is printed (longest line is about 55)
 
 SliceScheduler sched;
 int8_t idFast = -1, idMedium = -1, idSlow = -1;
@@ -119,6 +120,9 @@ void mediumTask(uint8_t slice) {
     case 0: runMotor(0); break;
     case 1: runMotor(1); break;
     case 2:
+      // Print or read a command only when a whole line fits in the TX buffer
+      // (empty = 63 free bytes), so a print can never block this slice.
+      if (Serial.availableForWrite() < TX_ROOM) break;
       if (printJob != JOB_NONE) pumpOutput();   // one short line per 10 ms
       else if (!plotBusy) readSerial();         // commands wait for a job or a plot line to finish
       break;
@@ -332,6 +336,8 @@ static void handleCommand(char* cmd) {
 }
 
 // Non-blocking line reader (replaces readStringUntil, which can stall up to 1 s).
+// At most ONE command is handled per call, and only when the TX buffer has room
+// for the reply, so queued commands can never make a slice wait on the serial port.
 static void readSerial() {
   static char buf[40];
   static uint8_t n = 0;
@@ -342,6 +348,7 @@ static void readSerial() {
       buf[n] = '\0';
       n = 0;
       handleCommand(buf);
+      return;                                 // the rest waits for the next pass (10 ms)
     } else if (n < sizeof(buf) - 1) {
       buf[n++] = c;
     } else {
