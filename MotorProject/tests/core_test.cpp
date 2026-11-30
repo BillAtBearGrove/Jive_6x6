@@ -10,7 +10,7 @@
 unsigned long g_us = 0;
 unsigned long millis() { return g_us / 1000UL; }
 unsigned long micros() { return g_us; }
-FakeSerial Serial;
+FakeSerial Serial, Serial3;
 Plant g_plant[2];
 bool g_driversEnabled = false;
 
@@ -18,6 +18,7 @@ bool g_driversEnabled = false;
 void orig_init(float Kp, float Ki, float Kd, float iF, float rl);
 float orig_calc(float e, float ff);
 
+#define START_RUNNING 0          // these tests start from "stopped"; the default (1) is tested in autostart_test / standalone_drive_test
 #include "MotorCore.ino"
 
 static int failures = 0;

@@ -11,6 +11,12 @@
 #include <utility>
 
 #define F(x) x
+#define HIGH 1
+#define LOW 0
+#define INPUT 0
+static int g_btState __attribute__((unused)) = 1;      // level the HC-05 STATE pin reads
+inline void pinMode(int, int) {}
+inline int digitalRead(int) { return g_btState; }
 #define constrain(amt,low,high) ((amt)<(low)?(low):((amt)>(high)?(high):(amt)))
 #define max(a,b) ((a)>(b)?(a):(b))
 #define min(a,b) ((a)<(b)?(a):(b))

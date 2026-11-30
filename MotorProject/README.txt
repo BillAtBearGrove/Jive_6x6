@@ -1,83 +1,143 @@
-MotorProject - master/slave link - 2026-11-29
-==============================================
+MotorProject - master/slave + HC-05 joystick drive - 2026-11-29 (baseline 2)
+===========================================================================
 
 Six-motor drive: three Arduino Mega 2560, each with a Pololu Dual G2 High-Power
 Motor Shield 24v18 (two motors per board). One Mega is the master, two are slaves.
+The master (or a single standalone board) has an HC-05 Bluetooth module; a phone joystick
+(DIYables app) drives the machine: X and Y become a left and a right speed.
 
 FOLDER LAYOUT
-  MotorCore/              ONE sketch for all three boards. Open MotorCore.ino.
-    MotorCore.ino           tasks, serial commands, faults, master/slave logic
+  MotorCore/              ONE sketch for all boards. Open MotorCore.ino.
+    MotorCore.ino           tasks, serial commands, faults, master/slave logic, HC-05 joystick
     src/                    everything else the sketch uses (the IDE compiles src/ and its subfolders)
       MotorChannel.h/.cpp     one motor: model estimate, feedforward, PID, output ramp,
-                              current limiter, voltage cap, overcurrent trip
+                              current limiter, voltage cap, overcurrent trip. MOTOR_PN and the
+                              per-board defaults (rpmMax, limitV, limitA ...) are at the top of the .h
       PID.h / PID.cpp         your PID class (one added overload: calc() with dT)
       SliceScheduler/         cooperative scheduler with sliced tasks
       MotorLink/              two-way UART link, CRC-16 framing
-  extras/                 not used by MotorCore: HC05_Joystick (standalone HC-05 / DIYables joystick
-                          test, for when the Bluetooth goes into the master), the earlier SpecialPID
-                          library, and the examples / library.properties of SliceScheduler and MotorLink
+  extras/                 not used by MotorCore: HC05_Joystick (standalone HC-05 raw-byte test),
+                          the earlier SpecialPID library, examples / library.properties of the two libraries
   tests/                  host simulations, g++ only:  sh run_tests.sh
 
 BUILD
-  All of the project's own code lives in MotorCore/src/. The Arduino IDE compiles everything under a
-  sketch's src/ folder along with the sketch, and the sketch includes it with
-      #include "src/SliceScheduler/SliceScheduler.h"
-      #include "src/MotorLink/MotorLink.h"
-      #include "src/MotorChannel.h"
-  so there is nothing to install for it, and no folder outside MotorCore is needed.
-  If you previously installed SliceScheduler or MotorLink in the IDE's libraries folder, they are
-  not used (the quoted includes take the sketch's own copies), but remove them to avoid confusion.
-  Only the Pololu "DualG2HighPowerMotorShield" library comes from the Library Manager.
-
   Open MotorCore/MotorCore.ino. Board = Mega 2560. Serial monitor 115200, Newline.
-  Set the role in ONE line near the top of MotorCore.ino and upload to each board:
-         #define ROLE ROLE_MASTER        (the board that will also get the joysticks / Bluetooth)
-         #define ROLE ROLE_SLAVE         (both slaves)
-         #define ROLE ROLE_STANDALONE    (one board on its own, as before)
-  Each board prints "role: ..." at start-up (the standalone role prints nothing extra).
+  Only the Pololu "DualG2HighPowerMotorShield" library comes from the Library Manager; everything
+  else is under MotorCore/src and is built with the sketch.
+  Settings you edit, near the top of MotorCore.ino (upload to each board after changing):
+         #define ROLE ROLE_STANDALONE    (the default) | ROLE_MASTER | ROLE_SLAVE
+         #define SLAVES_CONNECTED 2      (master only: 1 or 2 slaves wired up)
+         #define START_RUNNING 1         (default) run switches on by itself at power-up. A master waits until
+                                         every slave answers in both directions; it never faults while waiting.
+                                         <enter> while waiting cancels it; a fault cancels it for good.
+         #define START_IN_DRIVE 1        (default) start in joystick drive mode (sel=d). Not used on a slave.
+         #define BT_STATE_PIN 22         HC-05 STATE wire (-1 = not wired, no link check)
+  The three ROLE_* numbers above them (0, 1, 2) must not be changed; a mistake stops the build
+  with a message. The master and the slaves must always run the same version of the files.
+  In MotorChannel.h (every board carries its own copy of these numbers):
+         #define MOTOR_PN 1164046        1164046 | 1188843 | 1165865: sets Ke, R, V0 for both motors of
+                                         the board (both must be the same type). An unknown number stops the build.
+         rpmMax 100, limitV 12 V, currentLimitA 6 A, tripAmps 25 A, rpmRampPerSec 200 ...
+  Start-up prints the motor model ("motor PN 1164046 Ke=0.116 R=1.13 V0=0.92"): check it after uploading.
 
 WIRING (all Megas are 5 V logic, no level shifting; common GND is required)
   master pin 16 (TX2) -> slave 1 pin 15 (RX3)       master pin 17 (RX2) <- slave 1 pin 14 (TX3)
   master pin 18 (TX1) -> slave 2 pin 15 (RX3)       master pin 19 (RX1) <- slave 2 pin 14 (TX3)
   master GND -- slave 1 GND -- slave 2 GND
-  (As far as I know the G2 shield does not use pins 14-19; check your shield's pin table.)
-  Motor numbering on the master: M1, M2 = its own; M3, M4 = slave 1 L, R; M5, M6 = slave 2 L, R.
+  Motor numbering: M1, M2 = master / standalone board;  M3, M4 = slave 1 (L, R);  M5, M6 = slave 2 (L, R).
+  Left motors = M1, M3, M5.   Right motors = M2, M4, M6.   Positive rpm = forward on all motors.
+  (Wire / flip a mirrored motor in hardware: md.flipM1(true) / md.flipM2(true) in setup().)
+  HC-05 on Serial3 of the master or the standalone board, 9600 baud:
+    Mega TX3 (14) -> 1k -> HC-05 RXD, with 2k from RXD to GND (5 V -> 3.3 V)
+    Mega RX3 (15) <- HC-05 TXD          GND common         VCC from the 5 V supply
+    HC-05 STATE pin -> Mega pin 22 (BT_STATE_PIN)
 
-HOW IT WORKS
+HOW THE LINK WORKS
   Every 10 ms the master sends each slave a command packet (speed target and current budget for
   its two motors); each slave answers with a status packet (fast current of both motors and
   fault flags). Packets have a CRC-16; a damaged packet is dropped, never trusted.
-  Slave: if no valid command arrives for 100 ms it ramps its motors to 0 rpm.
-  Master: starting (<enter>) needs both links up. Then ANY of these latches a fault and ramps
-  ALL SIX motors to 0: a slave reports a driver fault or overcurrent trip, the master's own
-  driver faults or trips, or a link is lost while running. Send r on the master to clear it
-  (it also asks the slaves to clear theirs; the fault must be gone, and it says if not).
-  Settings (Kp, limitA, trip, ...) belong to the board you type them on: tune a slave's motors
-  on that slave's USB port. On a slave, <enter> and rpm are refused (the master decides).
+  Slave: if no valid command arrives for 100 ms it ramps its motors to 0 rpm AND reports
+  "I do not hear you" in its status.
+  Master: starting (<enter>) needs every slave's link working in BOTH directions. Then ANY of
+  these latches a fault and ramps ALL motors to 0: a slave reports a driver fault or overcurrent
+  trip, the master's own driver faults or trips, status packets stop arriving, or a slave reports
+  that it no longer hears the master. Send r on the master to clear it (it also asks the slaves to
+  clear theirs; the fault must be gone, and it says if not).
+  Settings (Kp, limitA, trip, rpmRamp ...) belong to the board you type them on: tune a slave's
+  motors on that slave's USB port. On a slave, <enter> and rpm are refused (the master decides).
+  rpmRamp is 200 rpm/s on every board (0 to 100 rpm in 0.5 s). A latched driver fault or
+  overcurrent trip still cuts that board's drivers immediately.
 
-MASTER-ONLY COMMANDS
-  sel=1..6   one motor (3-6 are on the slaves)     sel=a  all six     sel=b  M1+M2 (its own)
-  rpm=60     speed for the selected motors         rpm    shows all six targets
-  totalA=30  total current budget for all six motors, amps (0 = off, the default)
-  m          also shows each slave's link state, currents and flags, and the budgets
+COMMANDS (type a name alone to read it; settings are not saved, defaults return after a reset)
+  <enter> run/stop     sel=1..6 | b | a | d    rpm=60 or just 60    m  p  t  r  h
+  Master only: sel=1..6 (3-6 are on slaves)  totalA=30 (total current budget, 0 = off)  m shows slave states
+  Standalone: sel=1, 2, b, a, d
+  Joystick (master and standalone):
+     sel=d      joystick drive mode (the default). Typed rpm= then goes to all motors.
+     joy=1|0    joystick on / off. A bare  joy  shows: connected?, Y, age of last message, rx bytes, bad lines
+     joyRaw     the last rejected HC-05 line, hex and text (debugging the module)
+     joyStale=s optional: a stick held away from centre with no message for s seconds is stopped (0 = off, default)
+     drive      shows drive mode, left / right output, X, Y, spin share
+
+HC-05 JOYSTICK
+  The app sends "JOYSTICK:<x>,<y>" (-100..100) only while the stick MOVES. The board therefore watches
+  the HC-05's STATE pin (high = phone connected) once per 100 ms; if STATE stays low for 0.3 s the
+  joystick output goes to 0 (run stays on; moving the stick after reconnecting resumes).
+  A half-open Bluetooth link can leave STATE high with nobody there; joyStale= is the optional guard.
+  Legacy mode (sel=1..6, b, a): Y sets one speed for the selected motors, full stick = +-rpmMax.
+  DRIVE MODE (sel=d): X and Y become a left and a right speed:
+      radius   = stick distance from centre 0..1 (after the dead band)      magnitude = rpmMax * radius^joyCurve
+      turn     = |X| / (|X| + |Y|)   (0 = straight forward/back, 0.5 = 45 degrees, 1 = sideways)
+      spin     = turn^spinCurve      (how far toward a spin on the spot)
+      left  = magnitude * ((1 - spin) * dir + spin * pctSpin * side)
+      right = magnitude * ((1 - spin) * dir - spin * pctSpin * side)     dir = sign(Y), side = sign(X)
+    centre = 0/0;  full forward = both +rpmMax;  full back = both -rpmMax;
+    full right = left +rpmMax*pctSpin, right -rpmMax*pctSpin;  full left = the opposite.
+  Settings:
+      pctSpin   0.5    speed at a full right/left stick, fraction of rpmMax, limited to 0.1..1
+      joyCurve  1.2    radius curve, limited to 1..4 (1 = linear; 2: half radius = 25 % speed; 1.2: 44 %)
+      spinCurve 1.2    forward/back to spin blend, limited to 1..4 (2: a 45 degree push = 25 % of the way to a
+                       spin; 1.2: 44 %). With 2 it is steepest near sideways: about 10 rpm per degree at 90
+                       degrees with rpmMax 150.
+      joyDead   5      centre dead band, percent of the radius, 0..30
+  The turn measure |X|/(|X|+|Y|) replaces a true angle (no trig on the AVR); it is exact at 0, 45 and 90 degrees.
+  Exponents other than 1, 2, 3 use the slow powf on the Mega; check the t timing with the stick moving.
+
+THE 12 V CAP (limitV 12 on the 24 V supply)
+  The command is capped at 200 of 400 counts, so a lightly loaded 1164046 motor tops out near 93 rpm.
+  With rpmMax 100 the last few percent of stick travel do nothing. A larger rpmMax would leave a
+  big dead zone at the end of the stick travel. limitV=24 (typed) or the default lifts the cap.
 
 CURRENT BUDGET
   Each motor gets its own measured current plus an equal share of the headroom left under
-  totalA (never below 1 A). Six motors stalled at once settle at totalA/6 each; one stalled
+  totalA (never below 1 A). Motors stalled together settle at totalA/count each; one stalled
   motor gets what the others leave. The budget only ever LOWERS a motor's own limitA.
   It is a steady-state limit: in the simulation, six motors stalling at the same instant from
   140 rpm drew over 60 A in total for about 170 ms before the limiters took hold. Size the
   supply and fuse for that surge (a slow-blow fuse tolerates it), not only for totalA.
 
-TEST RESULTS AT THIS POINT (simulation, not hardware)
-  link_test, core_test, system_test: all pass, built from a copy of the MotorCore folder only.
-  The sketch has NOT been compiled for the Mega or built by the Arduino IDE here (no AVR
-  toolchain). Hardware timing for the 4-slice medium task and the link has not been measured:
-  please repeat the t reading on the master, motors running, plotting on.
+TESTS (sh run_tests.sh, g++ only; takes several minutes)
+  link_test, core_test, standalone_drive_test, one_slave_test, autostart_test, system_test, defaults_test.
+  All pass at this baseline. The earlier tests are built from a throw-away copy with limitV 24, limitA 15 and
+  rpmMax 150 restored (their full-speed cases need them); defaults_test is built from the sketch as shipped.
+  The simulated motor is the 1164046 model only. The sketch has NOT been compiled for the Mega here
+  (no AVR toolchain); the Arduino IDE compiled the earlier versions on your side.
 
-NOT DONE YET
-  - Analog joysticks (2, later 4, switch-selectable) and HC-05 Bluetooth on the master
-  - Per-motor fitting of Ke / R / V0 for motor 2 and the slave motors; PID / tau tuning on hardware
+HARDWARE RESULTS SO FAR (reported)
+  - master + 1 slave with one motor each works; HC-05 joystick works (a loose wire once broke it)
+  - task timing with the 4-slice medium task, link and joystick, t command: fast late 424 us / run 724 us,
+    medium late 728 us / run 872 us, slow late 84 us / run 564 us, no overruns
+  - cutting the master->slave wire was not noticed by the master; fixed with the slave's "no command" flag
+    (not re-tested on hardware yet)
+
+STILL TO CHECK ON HARDWARE
+  - Drive mode (sel=d) on the machine: feel of joyCurve / spinCurve / pctSpin, direction of a right spin,
+    t timing with the stick moving (non-integer curves use powf)
+  - Re-test the master->slave cable pull with the new flag; start refused / cleared with r
+  - The slaves with their own MotorChannel.h numbers (MOTOR_PN, rpmMax, limitV, limitA)
+  - Overcurrent trip and driver fault on the real driver; total current budget under load
+  - Analog joysticks (2, later 4, switch-selectable): deferred
+  - Per-motor fitting of Ke / R / V0 for the other motors; PID / tau tuning on hardware
   - Stall-release speed overshoot; current limiter accuracy below ~1 A
   - Unverified: return type of getM1CurrentMilliamps() in the Pololu library
   - Sliced tasks never skip periods, so nothing in the sketch may block for many milliseconds.

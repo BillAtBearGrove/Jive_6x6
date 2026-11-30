@@ -1,18 +1,40 @@
 #!/bin/sh
 # Host-side simulations (no Arduino needed, g++ only). Run from this folder:  sh run_tests.sh
-#   link_test    the MotorLink code: framing, CRC, rejection, timeout, fuzzing
-#   core_test    one board (ROLE_STANDALONE): motor control, limiter, trip, serial commands, scheduler
-#   system_test  master + two slaves together over simulated cables: driving, faults, cable pulls,
-#                noisy links, shared current budget. Takes about a minute.
-# Everything is compiled from the MotorCore folder only (everything under src/),
-# which is what the Arduino IDE builds. The simulation does not use the Mega's real compiler or
-# the Pololu library (a stand-in is in tests/stub).
+#   link_test             the MotorLink code: framing, CRC, rejection, timeout, fuzzing
+#   core_test             one board (standalone): motor control, limiter, trip, serial commands, scheduler
+#   standalone_drive_test standalone board: drive mode (sel=d), the joystick, left/right, failsafe, help text
+#   one_slave_test        master + ONE slave: link faults in both directions, joystick (legacy Y and drive mode)
+#   autostart_test        START_RUNNING / START_IN_DRIVE: waits for the slaves, never faults while waiting
+#   system_test           master + TWO slaves over simulated cables: driving, faults, cable pulls, noisy links,
+#                         shared current budget, drive mode on all six, slaves have no joystick. A few minutes.
+#   defaults_test         the sketch exactly as it ships (rpmMax 100, limitV 12 V, limitA 6 A): what the 12 V
+#                         cap does to the joystick range
+# Everything is compiled from the MotorCore folder (its src/ folder is what the Arduino IDE builds).
+# The simulated motor is the 1164046 model, so only MOTOR_PN 1164046 can be tested here.
+#
+# The older tests were written with limitV 24 V, limitA 15 A and rpmMax 150 (full-speed cases). They are built
+# from a throw-away copy of MotorCore with just those three default numbers put back (tests/.build, deleted
+# afterwards). defaults_test is built from the untouched sketch.
 set -e
 cd "$(dirname "$0")"
-SK=../MotorCore
-INC="-Istub -I$SK"
-MC="$SK/src/MotorChannel.cpp $SK/src/PID.cpp"
-LIB="$SK/src/SliceScheduler/SliceScheduler.cpp $SK/src/MotorLink/MotorLink.cpp"
-echo "#### link_test";   g++ -std=c++14 -O1 -Wall $INC link_test.cpp $SK/src/MotorLink/MotorLink.cpp -o link_test && ./link_test | tail -3
-echo "#### core_test";   g++ -std=c++14 -O1 -Wall $INC core_test.cpp orig_wrap.cpp $MC $LIB -o core_test && ./core_test | tail -3
-echo "#### system_test"; g++ -std=c++14 -O1 -Wall -Wno-unused-function $INC system_test.cpp $MC $LIB -o system_test && ./system_test | tail -3
+SRC=../MotorCore
+rm -rf .build && mkdir .build && cp -r $SRC .build/MotorCore
+sed -i '/float limitV  = /s/[0-9.]*f;/24.0f;/; /float currentLimitA = /s/[0-9.]*f;/15.0f;/; /float rpmMax  = /s/[0-9.]*f;/150.0f;/' .build/MotorCore/src/MotorChannel.h
+
+build_run() {   # $1 = MotorCore folder to build from, $2 = test name, $3.. = its source files
+  SK=$1; N=$2; shift 2
+  MC="$SK/src/MotorChannel.cpp $SK/src/PID.cpp"
+  LIB="$SK/src/SliceScheduler/SliceScheduler.cpp $SK/src/MotorLink/MotorLink.cpp"
+  echo "#### $N"
+  g++ -std=c++14 -O1 -Wall -Wno-unused-function -Wno-unused-variable -Istub -I$SK "$@" $MC $LIB -o .build/$N
+  ./.build/$N | tail -3
+}
+T=.build/MotorCore
+echo "#### link_test"; g++ -std=c++14 -O1 -Wall -Istub -I$T link_test.cpp $T/src/MotorLink/MotorLink.cpp -o .build/link_test && ./.build/link_test | tail -3
+build_run $T core_test core_test.cpp orig_wrap.cpp
+build_run $T standalone_drive_test standalone_drive_test.cpp
+build_run $T one_slave_test one_slave_test.cpp
+build_run $T autostart_test autostart_test.cpp
+build_run $T system_test system_test.cpp
+build_run $SRC defaults_test defaults_test.cpp
+rm -rf .build

@@ -376,9 +376,9 @@ float    joyStaleS = 0.0f;                   // joyStale=: seconds with no messa
 float    joyLastL = 0.0f, joyLastR = 0.0f;   // last left / right output sent (legacy mode: both = the one speed)
 bool     joyForce = true;                    // apply the next message even if unchanged
 float    driveS = 0.0f;                      // spin share of the last drive calculation (for the 'drive' query)
-float    pctSpin   = 0.75f;                  // speed at a full-right / full-left stick, as a fraction of rpmMax (0.1..1)
-float    joyCurve  = 2.0f;                   // stick radius -> speed: speed = radius^joyCurve (1 = linear)
-float    spinCurve = 2.0f;                   // forward/back -> spin blend: spin share = turn^spinCurve (1 = linear)
+float    pctSpin   = 0.5f;                   // speed at a full-right / full-left stick, as a fraction of rpmMax (0.1..1)
+float    joyCurve  = 1.2f;                   // stick radius -> speed: speed = radius^joyCurve (1 = linear)
+float    spinCurve = 1.2f;                   // forward/back -> spin blend: spin share = turn^spinCurve (1 = linear)
 float    joyDead   = 5.0f;                   // dead band around the centre, percent of the radius
 static char     btBuf[BT_LINE_MAX];
 static uint8_t  btLen = 0;
@@ -1065,6 +1065,9 @@ void setup() {
 #elif ROLE == ROLE_SLAVE
   Serial.println(F("role: SLAVE (master on Serial3)"));
 #endif
+  Serial.print(F("motor PN ")); Serial.print((long)MOTOR_PN);
+  Serial.print(F("  Ke=")); Serial.print(MOTOR_KE, 3); Serial.print(F(" R=")); Serial.print(MOTOR_R, 2);
+  Serial.print(F(" V0=")); Serial.println(MOTOR_V0, 2);
   for (uint8_t i = 0; helpLine(i); i++) {}      // blocking prints are fine in setup()
 
   md.init();

@@ -4,14 +4,39 @@
 #include <Arduino.h>
 #include "PID.h"
 
+// ---- WHICH MOTOR IS ON THIS BOARD? Change only this number, then upload to that board. ----
+//   1164046, 1188843 or 1165865 (the part numbers below). It sets Ke, R and V0 for both motors
+//   of the board. Both motors on a board must be the same type; the Ke= R= Vo= commands can
+//   still tune one motor while running (not saved). To add a motor: one more #elif block below.
+#ifndef MOTOR_PN
+#define MOTOR_PN 1164046
+#endif
+
+// Motor model, from your measured data:  Ke volts per rpm, R ohms, V0 volts.
+#if MOTOR_PN == 1164046
+  #define MOTOR_KE 0.116f
+  #define MOTOR_R  1.13f
+  #define MOTOR_V0 0.92f
+#elif MOTOR_PN == 1188843
+  #define MOTOR_KE 0.140f
+  #define MOTOR_R  1.00f
+  #define MOTOR_V0 1.00f
+#elif MOTOR_PN == 1165865
+  #define MOTOR_KE 0.130f
+  #define MOTOR_R  0.43f
+  #define MOTOR_V0 1.88f
+#else
+  #error "MOTOR_PN must be 1164046, 1188843 or 1165865 (see the top of MotorChannel.h)"
+#endif
+
 // Everything one motor needs, kept in one place so two motors can share the
 // same code. All time-based settings are in per-second units, so they keep
 // their meaning if you change the task rates.
 struct MotorSettings {
-  // ---- motor model (from your measured data) ----
-  float Ke = 0.116f;          // volts per rpm
-  float R  = 1.13f;           // ohms
-  float V0 = 0.92f;           // volts
+  // ---- motor model (chosen by MOTOR_PN above) ----
+  float Ke = MOTOR_KE;        // volts per rpm
+  float R  = MOTOR_R;         // ohms
+  float V0 = MOTOR_V0;        // volts
 
   // ---- PID (same meaning as in your PID class: Ki, Kd, iForget and the
   //      rate limit are per millisecond) ----
@@ -22,10 +47,10 @@ struct MotorSettings {
   float pidRateLim = 0.001f;  // PID output change per ms (output range is -1..1)
 
   // ---- limits ----
-  float rpmMax  = 150.0f;
+  float rpmMax  = 100.0f;
   float supplyV = 24.0f;
   int   maxOut  = 400;        // driver command range is -maxOut..maxOut (full scale, leave it)
-  float limitV  = 24.0f;      // output voltage cap, volts. At or above supplyV = no cap.
+  float limitV  = 12.0f;      // output voltage cap, volts. At or above supplyV = no cap.
                               // A cap of V volts limits the command to V / supplyV of full scale.
 
   // ---- time-based settings ----
@@ -39,7 +64,7 @@ struct MotorSettings {
   // The limiter lowers the allowed output while the fast current is above the limit
   // and lets it back up when it is below. Torque follows current, so this is also
   // the torque limit for testing. The master can only lower it (setBudgetLimit).
-  float currentLimitA = 15.0f;       // amps per motor
+  float currentLimitA = 6.0f;        // amps per motor
   float limGain       = 0.5f;        // output fraction per second, per amp over the limit
   float ampsFastTauS  = 0.03f;       // fast current filter used by the limiter and the trip
 

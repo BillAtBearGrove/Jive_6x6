@@ -1,7 +1,7 @@
 #include "Arduino.h"
 #define PID PIDOrig
-#include "original_pid/PID.h"
-#include "original_pid/PID.cpp"
+#include "/tmp/claude-0/-home-claude/a397ded9-059b-5359-8449-4274edaef2bc/scratchpad/pidtest/PID.h"
+#include "/tmp/claude-0/-home-claude/a397ded9-059b-5359-8449-4274edaef2bc/scratchpad/pidtest/PID.cpp"
 bool echo = false;
 static PIDOrig p;
 void orig_init(float Kp, float Ki, float Kd, float iF, float rl) {

@@ -17,6 +17,7 @@ unsigned long micros() { return g_us; }
 #define BOARD_COMMON FakeSerial Serial, Serial1, Serial2, Serial3;
 #define BOARD_PLANT  Plant g_plant[2]; bool g_driversEnabled = false;
 
+#define START_RUNNING 0          // these tests start from "stopped"; the default (1) is tested in autostart_test / standalone_drive_test
 namespace M  { BOARD_COMMON
 #include "DualG2HighPowerMotorShield.h"
   BOARD_PLANT
@@ -284,6 +285,32 @@ int main() {
   check(fabs(hog - (12.0 - others)) < 1.5 && hog < 14.0, "the stalled motor gets what the others leave (%.1f A of %.1f)", hog, 12.0 - others);
   check(fabs(spdB(M::g_plant[0], 0) - 60.0) < 4.0 && fabs(spdB(S2::g_plant[1], 2) - 60.0) < 4.0, "the free-running motors keep their speed (%.0f, %.0f rpm)", spdB(M::g_plant[0], 0), spdB(S2::g_plant[1], 2));
   S1::g_plant[0].locked = false; S1::g_plant[0].R = 1.12; sendM("totalA=0\n"); runFor(5.0);
+
+  printf("\n== 16. joystick drive mode on all six (left = M1,M3,M5, right = M2,M4,M6) ==\n");
+  g_btState = 1;
+  sendM("joyDead=0\n"); sendM("pctSpin=0.75\n"); sendM("joyCurve=2\n"); sendM("spinCurve=2\n"); sendM("sel=d\n");   // these cases use 0.75 / 2 / 2
+  if (!M::run) { M::remoteFault = 0; sendM("\n"); runFor(0.3); }
+  auto six = [&](const char* what, double eL, double eR, double tol) {
+    double v[6] = { spdB(M::g_plant[0], 0), spdB(M::g_plant[1], 0), spdB(S1::g_plant[0], 1), spdB(S1::g_plant[1], 1), spdB(S2::g_plant[0], 2), spdB(S2::g_plant[1], 2) };
+    bool ok = true; for (int i = 0; i < 6; i++) if (fabs(v[i] - ((i % 2 == 0) ? eL : eR)) > tol) ok = false;
+    check(ok, "%s: L = %.0f %.0f %.0f  R = %.0f %.0f %.0f rpm (want L %.0f, R %.0f)", what, v[0], v[2], v[4], v[1], v[3], v[5], eL, eR);
+  };
+  for (int k = 0; k < 40; k++) { M::Serial3.feed("JOYSTICK:0,100\n"); runFor(0.2); }
+  six("full forward", 150, 150, 6);
+  for (int k = 0; k < 40; k++) { M::Serial3.feed("JOYSTICK:100,0\n"); runFor(0.2); }
+  six("spin right", 112.5, -112.5, 6);
+  for (int k = 0; k < 40; k++) { M::Serial3.feed("JOYSTICK:-50,50\n"); runFor(0.2); }
+  six("forward-left curve (-50,50)", 42.19, 70.31, 6);
+  g_btState = 0; runFor(8.0);
+  six("phone lost", 0, 0, 3);
+  check(M::run, "run stays 1 after the phone is lost");
+  g_btState = 1; runFor(0.5); sendM("sel=a\n"); sendM("rpm=0\n");
+
+  printf("\n== slaves have no joystick / drive mode ==\n");
+  S1::Serial.out.clear(); sendS1("sel=d\n"); sendS1("joy\n"); sendS1("drive\n");
+  check(!S1::driveMode && has(S1::Serial, "sel=1, sel=2 or sel=b") && !has(S1::Serial, "joystick") && !has(S1::Serial, "drive on"), "a slave refuses sel=d and has no joy / drive commands");
+  S1::Serial.out.clear(); S1::Serial.blockEvents = 0; sendS1("h\n"); runFor(1.5);
+  check(has(S1::Serial, "SLAVE:") && !has(S1::Serial, "pctSpin") && !has(S1::Serial, "joystick"), "a slave's help has no joystick lines");
 
   printf("\n== TX buffers ==\n");
   check(blocks() == 0, "no print or link send ever blocked on any of the six USB/link ports (%ld events)", blocks());
