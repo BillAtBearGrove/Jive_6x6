@@ -9,7 +9,7 @@
 //   of the board. Both motors on a board must be the same type; the Ke= R= Vo= commands can
 //   still tune one motor while running (not saved). To add a motor: one more #elif block below.
 #ifndef MOTOR_PN
-#define MOTOR_PN 1164046
+#define MOTOR_PN 1165865
 #endif
 
 // Motor model, from your measured data:  Ke volts per rpm, R ohms, V0 volts.
@@ -40,14 +40,14 @@ struct MotorSettings {
 
   // ---- PID (same meaning as in your PID class: Ki, Kd, iForget and the
   //      rate limit are per millisecond) ----
-  float Kp = 0.1f;
-  float Ki = 0.1f;
-  float Kd = 0.4f;
+  float Kp = 2.0f;
+  float Ki = 10.0f;
+  float Kd = 5.0f;
   float iForget = 0.005f;
   float pidRateLim = 0.001f;  // PID output change per ms (output range is -1..1)
 
   // ---- limits ----
-  float rpmMax  = 100.0f;
+  float rpmMax  = 150.0f;
   float supplyV = 24.0f;
   int   maxOut  = 400;        // driver command range is -maxOut..maxOut (full scale, leave it)
   float limitV  = 12.0f;      // output voltage cap, volts. At or above supplyV = no cap.
@@ -64,7 +64,7 @@ struct MotorSettings {
   // The limiter lowers the allowed output while the fast current is above the limit
   // and lets it back up when it is below. Torque follows current, so this is also
   // the torque limit for testing. The master can only lower it (setBudgetLimit).
-  float currentLimitA = 6.0f;        // amps per motor
+  float currentLimitA = 10.0f;        // amps per motor
   float limGain       = 0.5f;        // output fraction per second, per amp over the limit
   float ampsFastTauS  = 0.03f;       // fast current filter used by the limiter and the trip
 

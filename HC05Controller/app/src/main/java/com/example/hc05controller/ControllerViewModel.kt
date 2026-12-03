@@ -1,0 +1,409 @@
+package com.example.hc05controller
+
+import android.annotation.SuppressLint
+import android.app.Application
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+enum class ImageSlot(val fileName: String) {
+    BACKGROUND("background.img"),
+    PICTURE("picture.img"),
+}
+
+/**
+ * All message formats, labels, rates and safety behaviour come from [ControllerConfig]
+ * (JSON, editable in the app). See README.md for the keys.
+ */
+class ControllerViewModel(app: Application) : AndroidViewModel(app) {
+
+    val adapter: BluetoothAdapter? = app.getSystemService(BluetoothManager::class.java)?.adapter
+    private val client = SppClient(adapter)
+    val connState: StateFlow<ConnState> = client.state
+
+    private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    var configJson: String by mutableStateOf(ControllerConfig.DEFAULT_JSON)
+        private set
+    var config: ControllerConfig by mutableStateOf(ControllerConfig.parse(ControllerConfig.DEFAULT_JSON))
+        private set
+
+    /** Current slider positions, one per configured slider. */
+    val sliderValues = mutableStateListOf<Float>()
+
+    /** On/off state of toggle buttons (unused for momentary buttons). */
+    val toggles = mutableStateListOf<Boolean>()
+
+    var background by mutableStateOf<ImageBitmap?>(null)
+        private set
+    var picture by mutableStateOf<ImageBitmap?>(null)
+        private set
+
+    val log = mutableStateListOf<String>()
+    val telemetry = mutableStateListOf<Pair<String, String>>()
+
+    private val _haptics = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+    val haptics: SharedFlow<Unit> = _haptics.asSharedFlow()
+
+    // Raw joystick input, -1..1, y positive = up. Written from the UI thread, read by the send loop.
+    @Volatile private var joyX = 0f
+    @Volatile private var joyY = 0f
+
+    init {
+        val saved = prefs.getString(KEY_CONFIG, null)
+        if (saved == null || applyConfig(saved, persist = false) != null) {
+            applyConfig(ControllerConfig.DEFAULT_JSON, persist = false)
+        }
+
+        viewModelScope.launch { client.lines.collect { handleLine(it) } }
+
+        viewModelScope.launch {
+            connState.collect { s ->
+                when (s) {
+                    is ConnState.Connected -> {
+                        telemetry.clear()
+                        addLog("● Connected to ${s.name}")
+                        // Re-sync toggle buttons so the receiver matches what the screen shows.
+                        config.buttons.forEachIndexed { i, b ->
+                            if (b.toggle) sendLine(if (toggles.getOrNull(i) == true) b.press else b.release)
+                        }
+                    }
+                    is ConnState.Failed -> addLog("✕ ${s.message}")
+                    else -> Unit
+                }
+            }
+        }
+
+        viewModelScope.launch { sendLoop() }
+
+        viewModelScope.launch {
+            background = withContext(Dispatchers.IO) { decode(fileFor(ImageSlot.BACKGROUND)) }
+            picture = withContext(Dispatchers.IO) { decode(fileFor(ImageSlot.PICTURE)) }
+        }
+    }
+
+    // ---- Sending ---------------------------------------------------------------------------
+
+    /**
+     * Sends joystick and slider changes at most every sendIntervalMs. The joystick is also
+     * re-sent every keepAliveMs even if unchanged (or keepAliveMessage is sent instead, if set),
+     * so the receiver can treat silence as a lost link.
+     */
+    private suspend fun sendLoop() {
+        var lastCfg: ControllerConfig? = null
+        var lastJx = Int.MIN_VALUE
+        var lastJy = Int.MIN_VALUE
+        var lastSliders = IntArray(0)
+        var lastKeepAlive = 0L
+
+        while (true) {
+            val cfg = config
+            if (!client.isConnected || cfg !== lastCfg) {
+                // Forces everything to be re-sent on (re)connect or after a config change.
+                lastCfg = cfg
+                lastJx = Int.MIN_VALUE
+                lastJy = Int.MIN_VALUE
+                lastSliders = IntArray(cfg.sliders.size) { Int.MIN_VALUE }
+                lastKeepAlive = 0L
+            }
+
+            if (client.isConnected) {
+                val now = SystemClock.elapsedRealtime()
+                val keepAliveDue = cfg.keepAliveMs > 0 && now - lastKeepAlive >= cfg.keepAliveMs
+                val joystickIsKeepAlive = cfg.keepAliveMessage.isEmpty()
+
+                if (cfg.joystick.enabled) {
+                    val (jx, jy) = shapedJoystick(cfg.joystick)
+                    if (jx != lastJx || jy != lastJy || (keepAliveDue && joystickIsKeepAlive)) {
+                        sendLine(cfg.joystick.format.replace("{x}", jx.toString()).replace("{y}", jy.toString()))
+                        lastJx = jx
+                        lastJy = jy
+                        if (joystickIsKeepAlive) lastKeepAlive = now
+                    }
+                }
+                if (keepAliveDue && !joystickIsKeepAlive) {
+                    sendLine(cfg.keepAliveMessage)
+                    lastKeepAlive = now
+                }
+
+                cfg.sliders.forEachIndexed { i, s ->
+                    val v = sliderValues.getOrNull(i)?.roundToInt() ?: return@forEachIndexed
+                    if (v != lastSliders[i]) {
+                        sendLine(s.format.replace("{v}", v.toString()))
+                        lastSliders[i] = v
+                    }
+                }
+            }
+            delay(cfg.sendIntervalMs)
+        }
+    }
+
+    /** Applies radial dead zone, rescales the rest to full range, inverts if configured. */
+    private fun shapedJoystick(j: JoystickConfig): Pair<Int, Int> {
+        var x = joyX
+        var y = joyY
+        val mag = hypot(x, y)
+        if (mag <= j.deadzone || mag == 0f) return 0 to 0
+        val scale = ((mag - j.deadzone) / (1f - j.deadzone)).coerceAtMost(1f) / mag
+        x *= scale
+        y *= scale
+        if (j.invertX) x = -x
+        if (j.invertY) y = -y
+        return (x * j.range).roundToInt() to (y * j.range).roundToInt()
+    }
+
+    private fun sendLine(msg: String) {
+        if (msg.isNotEmpty()) client.send(msg + config.lineEnding)
+    }
+
+    // ---- Bluetooth -------------------------------------------------------------------------
+
+    @SuppressLint("MissingPermission")
+    fun pairedDevices(): List<BluetoothDevice> =
+        try {
+            adapter?.bondedDevices?.toList().orEmpty()
+                .sortedByDescending { it.safeName().contains("HC", ignoreCase = true) }
+        } catch (e: SecurityException) {
+            emptyList()
+        }
+
+    fun connect(device: BluetoothDevice) = client.connect(device)
+
+    /** Disconnects, sending the stop message first. */
+    fun disconnect(reason: String = "Disconnected") {
+        val wasActive = connState.value.let { it is ConnState.Connected || it is ConnState.Connecting }
+        joyX = 0f
+        joyY = 0f
+        val stop = config.stopMessage
+        client.disconnect(if (stop.isEmpty()) null else stop + config.lineEnding)
+        if (wasActive) addLog("○ $reason")
+    }
+
+    // ---- Controls --------------------------------------------------------------------------
+
+    /** x, y in -1..1, y positive = up. */
+    fun setJoystick(x: Float, y: Float) {
+        joyX = x
+        joyY = y
+    }
+
+    fun button(index: Int, pressed: Boolean) {
+        val b = config.buttons.getOrNull(index) ?: return
+        if (b.toggle) {
+            if (!pressed) return
+            val on = !(toggles.getOrNull(index) ?: false)
+            if (index < toggles.size) toggles[index] = on
+            sendLine(if (on) b.press else b.release)
+        } else {
+            sendLine(if (pressed) b.press else b.release)
+        }
+    }
+
+    fun setSlider(index: Int, value: Float) {
+        if (index < sliderValues.size) sliderValues[index] = value
+    }
+
+    /** STOP button: zero the joystick and send the stop message right away. */
+    fun stop() {
+        joyX = 0f
+        joyY = 0f
+        sendLine(config.stopMessage)
+    }
+
+    /** Activity paused (dialog, notification shade, app switch): stop motion. */
+    fun onAppPaused() {
+        joyX = 0f
+        joyY = 0f
+        if (client.isConnected) sendLine(config.stopMessage)
+    }
+
+    /** Activity no longer visible (home, screen off). */
+    fun onAppStopped() {
+        if (config.disconnectInBackground) disconnect("Disconnected (app left the screen)")
+    }
+
+    fun clearLog() {
+        log.clear()
+        telemetry.clear()
+    }
+
+    // ---- Config ----------------------------------------------------------------------------
+
+    /** Returns null on success, or an error message (and keeps the current config). */
+    fun applyConfig(text: String, persist: Boolean = true): String? {
+        val cfg = try {
+            ControllerConfig.parse(text)
+        } catch (e: IllegalArgumentException) {
+            return e.message ?: "Invalid config"
+        }
+        config = cfg
+        configJson = text
+        sliderValues.clear()
+        sliderValues.addAll(cfg.sliders.map { it.initial.toFloat() })
+        toggles.clear()
+        toggles.addAll(List(cfg.buttons.size) { false })
+        if (persist) prefs.edit().putString(KEY_CONFIG, text).apply()
+        return null
+    }
+
+    fun resetConfig() {
+        applyConfig(ControllerConfig.DEFAULT_JSON)
+    }
+
+    fun importConfig(uri: Uri, done: (String) -> Unit) {
+        val resolver = getApplication<Application>().contentResolver
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                try {
+                    resolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                } catch (e: Exception) {
+                    null
+                }
+            }
+            if (text == null) {
+                done("Couldn't read that file")
+            } else {
+                val error = applyConfig(text)
+                done(if (error == null) "Config loaded" else "Config not loaded: $error")
+            }
+        }
+    }
+
+    fun exportConfig(uri: Uri, done: (String) -> Unit) {
+        val resolver = getApplication<Application>().contentResolver
+        val text = configJson
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    resolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } != null
+                } catch (e: Exception) {
+                    false
+                }
+            }
+            done(if (ok) "Config exported" else "Export failed")
+        }
+    }
+
+    // ---- Pictures --------------------------------------------------------------------------
+
+    /** Copies the picked image into app storage (so it survives restarts) and loads it. Null removes it. */
+    fun setImage(slot: ImageSlot, uri: Uri?) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val file = fileFor(slot)
+            val bmp = withContext(Dispatchers.IO) {
+                if (uri == null) {
+                    file.delete()
+                    null
+                } else {
+                    try {
+                        app.contentResolver.openInputStream(uri)?.use { input ->
+                            file.outputStream().use { input.copyTo(it) }
+                        }
+                        decode(file)
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+            }
+            when (slot) {
+                ImageSlot.BACKGROUND -> background = bmp
+                ImageSlot.PICTURE -> picture = bmp
+            }
+        }
+    }
+
+    private fun fileFor(slot: ImageSlot) = File(getApplication<Application>().filesDir, slot.fileName)
+
+    private fun decode(file: File, maxDim: Int = 1600): ImageBitmap? {
+        if (!file.exists()) return null
+        return try {
+            if (Build.VERSION.SDK_INT >= 28) {
+                // ImageDecoder also applies the photo's EXIF rotation.
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                    var sample = 1
+                    while (max(info.size.width, info.size.height) / sample > maxDim) sample *= 2
+                    decoder.setTargetSampleSize(sample)
+                }.asImageBitmap()
+            } else {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.path, bounds)
+                var sample = 1
+                while (max(bounds.outWidth, bounds.outHeight) / sample > maxDim) sample *= 2
+                BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+                    ?.asImageBitmap()
+            }
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    // ---- Incoming --------------------------------------------------------------------------
+
+    private fun handleLine(raw: String) {
+        val line = raw.trim()
+        val cfg = config
+        val valuePrefix = cfg.valuePrefix + ","
+        when {
+            line.isEmpty() -> Unit
+            cfg.hapticMessage.isNotEmpty() && line == cfg.hapticMessage -> _haptics.tryEmit(Unit)
+            cfg.valuePrefix.isNotEmpty() && line.startsWith(valuePrefix) -> {
+                val parts = line.removePrefix(valuePrefix).split(",", limit = 2)
+                if (parts.size == 2) {
+                    val label = parts[0].trim()
+                    val value = parts[1].trim()
+                    val idx = telemetry.indexOfFirst { it.first == label }
+                    if (idx >= 0) {
+                        if (telemetry[idx].second != value) telemetry[idx] = label to value
+                    } else if (telemetry.size < MAX_TILES) {
+                        telemetry.add(label to value)
+                    }
+                } else {
+                    addLog("← $line")
+                }
+            }
+            else -> addLog("← $line")
+        }
+    }
+
+    private fun addLog(s: String) {
+        log.add(s)
+        while (log.size > MAX_LOG) log.removeAt(0)
+    }
+
+    override fun onCleared() {
+        disconnect()
+    }
+
+    companion object {
+        private const val KEY_CONFIG = "config_json"
+        private const val MAX_LOG = 100
+        private const val MAX_TILES = 9
+    }
+}

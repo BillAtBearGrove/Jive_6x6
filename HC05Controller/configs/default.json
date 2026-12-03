@@ -1,0 +1,28 @@
+{
+  "title": "HC-05 Controller",
+  "lineEnding": "\n",
+  "sendIntervalMs": 50,
+  "keepAliveMs": 100,
+  "keepAliveMessage": "",
+  "stopMessage": "X",
+  "disconnectInBackground": true,
+  "stopButton": { "enabled": true, "label": "STOP" },
+  "joystick": {
+    "enabled": true,
+    "format": "J,{x},{y}",
+    "range": 100,
+    "deadzone": 0.08,
+    "invertX": false,
+    "invertY": false
+  },
+  "buttons": [
+    { "label": "A", "mode": "momentary", "press": "B,1,1", "release": "B,1,0" },
+    { "label": "B", "mode": "momentary", "press": "B,2,1", "release": "B,2,0" },
+    { "label": "C", "mode": "toggle",    "press": "B,3,1", "release": "B,3,0" },
+    { "label": "D", "mode": "momentary", "press": "B,4,1", "release": "B,4,0" }
+  ],
+  "sliders": [
+    { "label": "Slider", "min": 0, "max": 255, "initial": 0, "format": "S,{v}" }
+  ],
+  "feedback": { "valuePrefix": "V", "hapticMessage": "H" }
+}

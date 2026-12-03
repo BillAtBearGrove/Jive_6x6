@@ -1,0 +1,45 @@
+{
+  "title": "Drive",
+  "keepAliveMs": 100,
+  "stopMessage": "X",
+  "disconnectInBackground": true,
+  "stopButton": {
+    "enabled": true,
+    "label": "STOP"
+  },
+  "joystick": {
+    "enabled": true,
+    "format": "J,{x},{y}",
+    "range": 100,
+    "deadzone": 0.12,
+    "invertX": false,
+    "invertY": false
+  },
+  "buttons": [
+    {
+      "label": "Lights",
+      "mode": "toggle",
+      "press": "B,1,1",
+      "release": "B,1,0"
+    },
+    {
+      "label": "Horn",
+      "mode": "momentary",
+      "press": "B,2,1",
+      "release": "B,2,0"
+    }
+  ],
+  "sliders": [
+    {
+      "label": "Max speed %",
+      "min": 10,
+      "max": 100,
+      "initial": 30,
+      "format": "S,{v}"
+    }
+  ],
+  "feedback": {
+    "valuePrefix": "V",
+    "hapticMessage": "H"
+  }
+}

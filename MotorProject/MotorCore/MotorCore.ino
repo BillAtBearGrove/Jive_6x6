@@ -79,6 +79,19 @@
 #error "SLAVES_CONNECTED must be 1 or 2."
 #endif
 
+#ifndef CONSOLE_BT
+#define CONSOLE_BT 0                // <<< 1 = a second HC-05 on Serial1 also takes commands and shows replies (USB keeps working)
+#endif
+#ifndef CONSOLE_STATE_PIN
+#define CONSOLE_STATE_PIN 23        // <<< console HC-05 STATE wire (-1 = not wired, no link check)
+#endif
+#if CONSOLE_BT && (ROLE == ROLE_SLAVE)
+#error "CONSOLE_BT is not available on a slave (its Serial3 is the link to the master)."
+#endif
+#if CONSOLE_BT && (ROLE == ROLE_MASTER) && (SLAVES_CONNECTED > 1)
+#error "CONSOLE_BT needs Serial1, which a master with 2 slaves uses for slave 2. Use SLAVES_CONNECTED 1 or CONSOLE_BT 0."
+#endif
+
 #include <DualG2HighPowerMotorShield.h>   // installed Arduino library
 #include "src/SliceScheduler/SliceScheduler.h"   // everything of ours lives in this sketch's src folder
 #include "src/MotorLink/MotorLink.h"             // (the IDE builds src and its subfolders automatically)
@@ -99,6 +112,30 @@ const float    MEDIUM_S  = MEDIUM_US * 1.0e-6f;
 const uint8_t  MEDIUM_SLICES = 4;
 const uint8_t  SLOW_SLICES   = 10;     // 10 ms apart
 const int      TX_ROOM       = 58;     // free TX bytes needed before a line is printed (longest line is about 55)
+
+// Every reply and plot line goes through Con: USB (Serial) always, plus the console HC-05 (Serial1)
+// when CONSOLE_BT is 1. Free TX room is the smaller of the two, so a print never blocks.
+struct ConsoleOut {
+  template <typename... A> void print(A... a)   { Serial.print(a...);   
+#if CONSOLE_BT
+    Serial1.print(a...);
+#endif
+  }
+  template <typename... A> void println(A... a) { Serial.println(a...);
+#if CONSOLE_BT
+    Serial1.println(a...);
+#endif
+  }
+  int availableForWrite() {
+    int n = Serial.availableForWrite();
+#if CONSOLE_BT
+    int m = Serial1.availableForWrite();
+    if (m < n) n = m;
+#endif
+    return n;
+  }
+};
+static ConsoleOut Con;
 const uint32_t LINK_TIMEOUT_MS = 100;  // no valid packet for this long = link lost
 
 SliceScheduler sched;
@@ -180,7 +217,7 @@ static void latchFault(bool f1, bool f2, bool o1, bool o2) {
 
 static void clearFault() {
   if (md.getM1Fault() || md.getM2Fault()) {
-    Serial.println(F("fault still present"));
+    Con.println(F("fault still present"));
     return;
   }
   md.enableDrivers();
@@ -189,7 +226,7 @@ static void clearFault() {
   faultOC = false;
   faultLatched = false;
   run = false;
-  Serial.println(F("fault cleared, motors stopped. <enter> to run"));
+  Con.println(F("fault cleared, motors stopped. <enter> to run"));
 }
 
 // ------------------------------------------------------------------ tasks
@@ -317,7 +354,7 @@ static void linkService() {
       rpmTarget[i] = c.rpm[i];
       motor[i].setBudgetLimit(c.budgetA[i]);
     }
-    if ((c.flags & LINK_CMD_CLEAR_FAULT) && faultLatched && Serial.availableForWrite() >= TX_ROOM) clearFault();
+    if ((c.flags & LINK_CMD_CLEAR_FAULT) && faultLatched && Con.availableForWrite() >= TX_ROOM) clearFault();
   }
   if (!masterLink.linkOk()) {                      // failsafe: no master, no speed
     for (uint8_t i = 0; i < NUM_MOTORS; i++) rpmTarget[i] = 0.0f;
@@ -476,7 +513,7 @@ const uint8_t NUM_JOYVARS = sizeof(JOYVARS) / sizeof(JOYVARS[0]);
 
 static bool joyVarQuery(const char* name) {
   for (uint8_t k = 0; k < NUM_JOYVARS; k++) {
-    if (strcmp(name, JOYVARS[k].name) == 0) { Serial.print(name); Serial.print(F(" = ")); Serial.println(*JOYVARS[k].v, 2); return true; }
+    if (strcmp(name, JOYVARS[k].name) == 0) { Con.print(name); Con.print(F(" = ")); Con.println(*JOYVARS[k].v, 2); return true; }
   }
   return false;
 }
@@ -571,7 +608,7 @@ void mediumTask(uint8_t slice) {
 #endif
       // Print or read a command only when a whole line fits in the TX buffer
       // (empty = 63 free bytes), so a print can never block this slice.
-      if (Serial.availableForWrite() < TX_ROOM) break;
+      if (Con.availableForWrite() < TX_ROOM) break;
       if (printJob != JOB_NONE) pumpOutput();   // one short line per 10 ms
       else if (!plotBusy) readSerial();         // commands wait for a job or a plot line to finish
       break;
@@ -591,23 +628,53 @@ static void plotSlice(uint8_t slice) {
       r1 = motor[0].rpmEst(); r2 = motor[1].rpmEst();
       c1 = motor[0].cmd();    c2 = motor[1].cmd();
       f1 = motor[0].ampsFast(); f2 = motor[1].ampsFast();
-      Serial.print(F("I1:"));  Serial.print(I1, 3);  break;
-    case 1: Serial.print(F(",I2:")); Serial.print(I2, 3); break;
-    case 2: Serial.print(F(",r1:")); Serial.print(r1, 1); break;
-    case 3: Serial.print(F(",r2:")); Serial.print(r2, 1); break;
-    case 4: Serial.print(F(",c1:")); Serial.print(c1);    break;
-    case 5: Serial.print(F(",c2:")); Serial.print(c2);    break;
-    case 6: Serial.print(F(",f1:")); Serial.print(f1, 2); break;   // fast current
-    case 7: Serial.print(F(",f2:")); Serial.println(f2, 2); plotBusy = false; break;
+      Con.print(F("I1:"));  Con.print(I1, 3);  break;
+    case 1: Con.print(F(",I2:")); Con.print(I2, 3); break;
+    case 2: Con.print(F(",r1:")); Con.print(r1, 1); break;
+    case 3: Con.print(F(",r2:")); Con.print(r2, 1); break;
+    case 4: Con.print(F(",c1:")); Con.print(c1);    break;
+    case 5: Con.print(F(",c2:")); Con.print(c2);    break;
+    case 6: Con.print(F(",f1:")); Con.print(f1, 2); break;   // fast current
+    case 7: Con.print(F(",f2:")); Con.println(f2, 2); plotBusy = false; break;
   }
 }
 
 #if ROLE == ROLE_MASTER
 static void printRemoteFault() {
-  Serial.print(F("FAULT"));
-  for (uint8_t k = 0; k < NUM_SLAVES; k++) if (remoteFault & (1 << k))       { Serial.print(F(" S")); Serial.print(k + 1); }
-  for (uint8_t k = 0; k < NUM_SLAVES; k++) if (remoteFault & (4 << k))       { Serial.print(F(" LINK S")); Serial.print(k + 1); }
-  Serial.println(F(" - send r to clear"));
+  Con.print(F("FAULT"));
+  for (uint8_t k = 0; k < NUM_SLAVES; k++) if (remoteFault & (1 << k))       { Con.print(F(" S")); Con.print(k + 1); }
+  for (uint8_t k = 0; k < NUM_SLAVES; k++) if (remoteFault & (4 << k))       { Con.print(F(" LINK S")); Con.print(k + 1); }
+  Con.println(F(" - send r to clear"));
+}
+#endif
+
+#if CONSOLE_BT && CONSOLE_STATE_PIN >= 0
+// Console HC-05 link check, once per slow pass. The laptop is the operator: if its Bluetooth link
+// drops (STATE low for 0.3 s after it had been up) every target goes to 0. run stays on.
+static const uint8_t CONSOLE_LOST_TICKS = 3;
+static uint8_t conLowTicks = 0;
+static bool    conWasUp = false;      // link has come up at least once and is still believed up
+static bool    conLostMsg = false;    // message waiting for TX room
+static void consoleHeartbeat() {
+  if (digitalRead(CONSOLE_STATE_PIN) == HIGH) {
+    conLowTicks = 0;
+    conWasUp = true;
+  } else if (conLowTicks < 255) {
+    conLowTicks++;
+  }
+  if (conLowTicks >= CONSOLE_LOST_TICKS && conWasUp) {
+    conWasUp = false;
+    for (uint8_t i = 0; i < NUM_MOTORS; i++) rpmTarget[i] = 0.0f;
+#if ROLE == ROLE_MASTER
+    for (uint8_t k = 0; k < 2 * NUM_SLAVES; k++) remoteRpm[k] = 0.0f;
+#endif
+    joyLastL = 0.0f; joyLastR = 0.0f; joyForce = true;
+    conLostMsg = true;
+  }
+  if (conLostMsg && Serial.availableForWrite() >= TX_ROOM) {   // the message goes to USB only (the console is gone)
+    conLostMsg = false;
+    Serial.println(F("CONSOLE LOST - all targets set to 0 (run stays on)"));
+  }
 }
 #endif
 
@@ -616,29 +683,32 @@ void slowTask(uint8_t slice) {
 #if ROLE != ROLE_SLAVE
   if (slice == 3) btHeartbeat();
 #endif
+#if CONSOLE_BT && CONSOLE_STATE_PIN >= 0
+  if (slice == 3) consoleHeartbeat();
+#endif
   if (slice == 0) {
     if (statsResetPending) {           // after a 't' has finished printing
       sched.resetStats();
       statsResetPending = false;
     }
     if (faultLatched) {
-      Serial.print(F("FAULT"));
-      if (faultOC) Serial.print(F(" OVERCURRENT"));
-      if (faultM1) Serial.print(F(" M1"));
-      if (faultM2) Serial.print(F(" M2"));
-      Serial.println(F(" - send r to clear"));
+      Con.print(F("FAULT"));
+      if (faultOC) Con.print(F(" OVERCURRENT"));
+      if (faultM1) Con.print(F(" M1"));
+      if (faultM2) Con.print(F(" M2"));
+      Con.println(F(" - send r to clear"));
       return;
     }
 #if ROLE == ROLE_MASTER
     if (remoteFault) { printRemoteFault(); return; }
-    if (remoteClearedMsg) { remoteClearedMsg = false; Serial.println(F("remote fault cleared. <enter> to run")); return; }
-    if (autoRunMsg) { autoRunMsg = false; Serial.println(F("all slaves answering: run = 1 (auto-start)")); return; }
+    if (remoteClearedMsg) { remoteClearedMsg = false; Con.println(F("remote fault cleared. <enter> to run")); return; }
+    if (autoRunMsg) { autoRunMsg = false; Con.println(F("all slaves answering: run = 1 (auto-start)")); return; }
 #endif
     plotBusy = plotOn && printJob == JOB_NONE;
   }
 #if ROLE == ROLE_MASTER
   if (slice == 1 && faultLatched && remoteFault) printRemoteFault();   // both at once: second line, 10 ms later
-  if (slice == 2 && clearFailedMsg) { clearFailedMsg = false; Serial.println(F("remote fault still present")); }
+  if (slice == 2 && clearFailedMsg) { clearFailedMsg = false; Con.println(F("remote fault still present")); }
 #endif
   if (plotBusy) plotSlice(slice);
 }
@@ -652,9 +722,9 @@ struct Var {
 };
 
 const Var VARS[] = {
-  {"Kp",      &MotorSettings::Kp,               0.0f,     10.0f},
-  {"Ki",      &MotorSettings::Ki,               0.0f,     1.0f},
-  {"Kd",      &MotorSettings::Kd,               0.0f,     1.0f},
+  {"Kp",      &MotorSettings::Kp,               0.0f,     20.0f},
+  {"Ki",      &MotorSettings::Ki,               0.0f,     20.0f},
+  {"Kd",      &MotorSettings::Kd,               0.0f,     20.0f},
   {"iForget", &MotorSettings::iForget,          0.0f,     1.0f},
   {"pidRate", &MotorSettings::pidRateLim,       0.00001f, 10.0f},
   {"Ke",      &MotorSettings::Ke,               0.01f,    1.0f},
@@ -674,16 +744,16 @@ const uint8_t NUM_VARS = sizeof(VARS) / sizeof(VARS[0]);
 
 static void printSel() {
 #if ROLE == ROLE_MASTER
-  if (driveMode) { Serial.print(F("d (drive: L=M1,3,5 R=M2,4,6)")); return; }
+  if (driveMode) { Con.print(F("d (drive: L=M1,3,5 R=M2,4,6)")); return; }
 #else
-  if (driveMode) { Serial.print(F("d (drive: L=M1 R=M2)")); return; }
+  if (driveMode) { Con.print(F("d (drive: L=M1 R=M2)")); return; }
 #endif
-  if (sel == SEL_ALL && NUM_SEL > NUM_MOTORS) { Serial.print(F("all")); return; }
+  if (sel == SEL_ALL && NUM_SEL > NUM_MOTORS) { Con.print(F("all")); return; }
   bool first = true;
   for (uint8_t i = 0; i < NUM_SEL; i++) {
     if (sel & (1 << i)) {
-      if (!first) Serial.print('+');
-      Serial.print(i + 1);
+      if (!first) Con.print('+');
+      Con.print(i + 1);
       first = false;
     }
   }
@@ -707,79 +777,79 @@ static void applyTargets(float rpm) {
 
 static void setTargets(float rpm) {
 #if ROLE == ROLE_SLAVE
-  Serial.println(F("slave: speed comes from the master"));
+  Con.println(F("slave: speed comes from the master"));
   return;
 #endif
   applyTargets(rpm);
-  Serial.print(F("rpm target = ")); Serial.print(rpm, 1);
-  Serial.print(F(" on motor ")); printSel(); Serial.println();
+  Con.print(F("rpm target = ")); Con.print(rpm, 1);
+  Con.print(F(" on motor ")); printSel(); Con.println();
 }
 
 // A name typed on its own ("Kp", "limitA", "rpm", "sel") prints the current value for
 // both motors. Returns false if the name is not known. One line, under 58 bytes.
 static bool queryVariable(const char* name) {
   if (strcmp(name, "sel") == 0) {
-    Serial.print(F("motor selection = ")); printSel(); Serial.println();
+    Con.print(F("motor selection = ")); printSel(); Con.println();
     return true;
   }
 #if ROLE == ROLE_MASTER
   if (strcmp(name, "rpm") == 0) {
-    Serial.print(F("rpm M1-6:"));
-    for (uint8_t i = 0; i < NUM_MOTORS; i++)     { Serial.print(' '); Serial.print(rpmTarget[i], 1); }
-    for (uint8_t i = 0; i < 2 * NUM_SLAVES; i++) { Serial.print(' '); Serial.print(remoteRpm[i], 1); }
-    Serial.println();
+    Con.print(F("rpm M1-6:"));
+    for (uint8_t i = 0; i < NUM_MOTORS; i++)     { Con.print(' '); Con.print(rpmTarget[i], 1); }
+    for (uint8_t i = 0; i < 2 * NUM_SLAVES; i++) { Con.print(' '); Con.print(remoteRpm[i], 1); }
+    Con.println();
     return true;
   }
   if (strcmp(name, "totalA") == 0) {
-    Serial.print(F("totalA = ")); Serial.println(totalA, 1);
+    Con.print(F("totalA = ")); Con.println(totalA, 1);
     return true;
   }
 #else
   if (strcmp(name, "rpm") == 0) {
-    Serial.print(F("rpm target: M1=")); Serial.print(rpmTarget[0], 1);
-    Serial.print(F(" M2="));            Serial.println(rpmTarget[1], 1);
+    Con.print(F("rpm target: M1=")); Con.print(rpmTarget[0], 1);
+    Con.print(F(" M2="));            Con.println(rpmTarget[1], 1);
     return true;
   }
 #endif
 #if ROLE != ROLE_SLAVE
   if (strcmp(name, "joy") == 0) {
-    Serial.print(F("joy ")); Serial.print(joyOn ? F("on") : F("off"));
-    Serial.print(joyFresh ? F(" bt=connected Y=") : F(" bt=NOT connected Y=")); Serial.print(joyY);
-    if (joyEverMsg) { Serial.print(F(" msg ")); Serial.print((millis() - lastMsgMs) / 1000.0f, 1); Serial.print('s'); }
-    else Serial.print(F(" no msg yet"));
-    Serial.print(F(" rx=")); Serial.print(btBytes); Serial.print(F(" bad=")); Serial.println(btBad);
+    Con.print(F("joy ")); Con.print(joyOn ? F("on") : F("off"));
+    Con.print(joyFresh ? F(" bt=connected Y=") : F(" bt=NOT connected Y=")); Con.print(joyY);
+    if (joyEverMsg) { Con.print(F(" msg ")); Con.print((millis() - lastMsgMs) / 1000.0f, 1); Con.print('s'); }
+    else Con.print(F(" no msg yet"));
+    Con.print(F(" rx=")); Con.print(btBytes); Con.print(F(" bad=")); Con.println(btBad);
     return true;
   }
   if (strcmp(name, "joyRaw") == 0) {              // the last rejected line, as hex then as text
-    if (btBadRawLen == 0) { Serial.println(F("joyRaw: nothing rejected yet")); return true; }
-    Serial.print(F("bad:"));
+    if (btBadRawLen == 0) { Con.println(F("joyRaw: nothing rejected yet")); return true; }
+    Con.print(F("bad:"));
     for (uint8_t i = 0; i < btBadRawLen; i++) {
-      Serial.print(' ');
-      Serial.print("0123456789ABCDEF"[btBadRaw[i] >> 4]);
-      Serial.print("0123456789ABCDEF"[btBadRaw[i] & 15]);
+      Con.print(' ');
+      Con.print("0123456789ABCDEF"[btBadRaw[i] >> 4]);
+      Con.print("0123456789ABCDEF"[btBadRaw[i] & 15]);
     }
-    Serial.print(F(" \""));
-    for (uint8_t i = 0; i < btBadRawLen; i++) Serial.print((btBadRaw[i] >= 32 && btBadRaw[i] < 127) ? (char)btBadRaw[i] : '.');
-    Serial.println(F("\""));
+    Con.print(F(" \""));
+    for (uint8_t i = 0; i < btBadRawLen; i++) Con.print((btBadRaw[i] >= 32 && btBadRaw[i] < 127) ? (char)btBadRaw[i] : '.');
+    Con.println(F("\""));
     return true;
   }
   if (joyVarQuery(name)) return true;
   if (strcmp(name, "drive") == 0) {
-    Serial.print(F("drive ")); Serial.print(driveMode ? F("on") : F("off"));
-    Serial.print(F(" L=")); Serial.print(joyLastL, 1); Serial.print(F(" R=")); Serial.print(joyLastR, 1);
-    Serial.print(F(" X=")); Serial.print(joyX); Serial.print(F(" Y=")); Serial.print(joyY);
-    Serial.print(F(" spin=")); Serial.println(driveS, 2);
+    Con.print(F("drive ")); Con.print(driveMode ? F("on") : F("off"));
+    Con.print(F(" L=")); Con.print(joyLastL, 1); Con.print(F(" R=")); Con.print(joyLastR, 1);
+    Con.print(F(" X=")); Con.print(joyX); Con.print(F(" Y=")); Con.print(joyY);
+    Con.print(F(" spin=")); Con.println(driveS, 2);
     return true;
   }
   if (strcmp(name, "joyStale") == 0) {
-    Serial.print(F("joyStale = ")); Serial.print(joyStaleS, 1); Serial.println(F(" s (0 = off)"));
+    Con.print(F("joyStale = ")); Con.print(joyStaleS, 1); Con.println(F(" s (0 = off)"));
     return true;
   }
 #endif
   for (uint8_t k = 0; k < NUM_VARS; k++) {
     if (strcmp(name, VARS[k].name) == 0) {
-      Serial.print(name); Serial.print(F(": M1=")); Serial.print(motor[0].s.*(VARS[k].field), 5);
-      Serial.print(F(" M2="));                      Serial.println(motor[1].s.*(VARS[k].field), 5);
+      Con.print(name); Con.print(F(": M1=")); Con.print(motor[0].s.*(VARS[k].field), 5);
+      Con.print(F(" M2="));                      Con.println(motor[1].s.*(VARS[k].field), 5);
       return true;
     }
   }
@@ -790,7 +860,7 @@ static void setVariable(const char* name, float v) {
   for (uint8_t k = 0; k < NUM_VARS; k++) {
     if (strcmp(name, VARS[k].name) == 0) {
       if ((sel & ((1 << NUM_MOTORS) - 1)) == 0) {          // only slave motors selected
-        Serial.println(F("settings: type them on that board's USB"));
+        Con.println(F("settings: type them on that board's USB"));
         return;
       }
       float val = constrain(v, VARS[k].lo, VARS[k].hi);
@@ -800,12 +870,12 @@ static void setVariable(const char* name, float v) {
           motor[i].applySettings();
         }
       }
-      Serial.print(name); Serial.print(F(" = ")); Serial.print(val, 5);
-      Serial.print(F(" on motor ")); printSel(); Serial.println();
+      Con.print(name); Con.print(F(" = ")); Con.print(val, 5);
+      Con.print(F(" on motor ")); printSel(); Con.println();
       return;
     }
   }
-  Serial.println(F("Unknown variable"));
+  Con.println(F("Unknown variable"));
 }
 
 // Each *Line() function prints ONE line shorter than 64 bytes and returns true,
@@ -815,17 +885,17 @@ static bool measureLine(uint8_t i) {
   if (i >= 2 * NUM_MOTORS) {                 // links and budgets
     uint8_t k = i - 2 * NUM_MOTORS;
     if (k < NUM_SLAVES) {
-      Serial.print(F("S")); Serial.print(k + 1);
-      Serial.print(slaveLink[k].linkOk() ? F(" link=ok") : F(" link=DOWN"));
-      Serial.print(F(" IL=")); Serial.print(slaveAmps[2 * k], 2);
-      Serial.print(F(" IR=")); Serial.print(slaveAmps[2 * k + 1], 2);
-      Serial.print(F(" fl=")); Serial.println((int)slaveFlags[k]);
+      Con.print(F("S")); Con.print(k + 1);
+      Con.print(slaveLink[k].linkOk() ? F(" link=ok") : F(" link=DOWN"));
+      Con.print(F(" IL=")); Con.print(slaveAmps[2 * k], 2);
+      Con.print(F(" IR=")); Con.print(slaveAmps[2 * k + 1], 2);
+      Con.print(F(" fl=")); Con.println((int)slaveFlags[k]);
       return true;
     }
     if (k == NUM_SLAVES) {
-      Serial.print(F("budget:"));
-      for (uint8_t j = 0; j < NUM_SEL; j++) { Serial.print(' '); Serial.print(lastBudget[j], 1); }
-      Serial.println();
+      Con.print(F("budget:"));
+      for (uint8_t j = 0; j < NUM_SEL; j++) { Con.print(' '); Con.print(lastBudget[j], 1); }
+      Con.println();
       return true;
     }
     return false;
@@ -835,20 +905,20 @@ static bool measureLine(uint8_t i) {
 #endif
   if (i >= NUM_MOTORS) {                     // second pair of lines: current limiting
     uint8_t k = i - NUM_MOTORS;
-    Serial.print(F("M")); Serial.print(k + 1);
-    Serial.print(F(" If=")); Serial.print(motor[k].ampsFast(), 2);
-    Serial.print(F(" lim=")); Serial.print(motor[k].limitFrac(), 2);
-    Serial.print(F(" Ilim=")); Serial.print(motor[k].limitA(), 1);
-    Serial.print(F(" trip=")); Serial.println(motor[k].tripTimer(), 2);
+    Con.print(F("M")); Con.print(k + 1);
+    Con.print(F(" If=")); Con.print(motor[k].ampsFast(), 2);
+    Con.print(F(" lim=")); Con.print(motor[k].limitFrac(), 2);
+    Con.print(F(" Ilim=")); Con.print(motor[k].limitA(), 1);
+    Con.print(F(" trip=")); Con.println(motor[k].tripTimer(), 2);
     return true;
   }
-  Serial.print(F("M")); Serial.print(i + 1);
-  Serial.print(F(" t=")); Serial.print(rpmTarget[i], 1);
-  Serial.print(F(" c=")); Serial.print(motor[i].rpmCmd(), 1);
-  Serial.print(F(" e=")); Serial.print(motor[i].rpmEst(), 1);
-  Serial.print(F(" I=")); Serial.print(motor[i].amps(), 3);
-  Serial.print(F(" pid=")); Serial.print(motor[i].pidOut(), 3);
-  Serial.print(F(" out=")); Serial.println(motor[i].cmd());
+  Con.print(F("M")); Con.print(i + 1);
+  Con.print(F(" t=")); Con.print(rpmTarget[i], 1);
+  Con.print(F(" c=")); Con.print(motor[i].rpmCmd(), 1);
+  Con.print(F(" e=")); Con.print(motor[i].rpmEst(), 1);
+  Con.print(F(" I=")); Con.print(motor[i].amps(), 3);
+  Con.print(F(" pid=")); Con.print(motor[i].pidOut(), 3);
+  Con.print(F(" out=")); Con.println(motor[i].cmd());
   return true;
 }
 
@@ -857,10 +927,10 @@ static bool timingLine(uint8_t i) {
   static const char* const names[3] = {"fast  ", "medium", "slow  "};
   if (i >= 3) return false;
   int8_t id = (i == 0) ? idFast : (i == 1) ? idMedium : idSlow;
-  Serial.print(names[i]);
-  Serial.print(F(": late ")); Serial.print(sched.maxLateUs(id));
-  Serial.print(F(" run ")); Serial.print(sched.maxRunUs(id));
-  Serial.print(F(" over ")); Serial.println(sched.overrunCount(id));
+  Con.print(names[i]);
+  Con.print(F(": late ")); Con.print(sched.maxLateUs(id));
+  Con.print(F(" run ")); Con.print(sched.maxRunUs(id));
+  Con.print(F(" over ")); Con.println(sched.overrunCount(id));
   return true;
 }
 
@@ -872,29 +942,29 @@ static bool timingLine(uint8_t i) {
 #endif
 static bool helpLine(uint8_t i) {
   switch (i) {
-    case 0: Serial.println(F("<enter> run/stop | sel=1|2|b | 75 or rpm=75")); return true;
-    case 1: Serial.println(F("Kp= Ki= Kd= iForget= pidRate= | Ke= R= Vo=")); return true;
-    case 2: Serial.println(F("tau= ramp= rpmRamp= (all per second)")); return true;
-    case 3: Serial.println(F("limitA= limitAGain= iTau= (amps)  limitV= (volts)")); return true;
-    case 4: Serial.println(F("trip= tripT=  (overcurrent trip, amps / s)")); return true;
-    case 5: Serial.println(F("m measure | p plot | t timing (us) | r clear fault")); return true;
-    case 6: Serial.println(F("a name alone (Kp, limitA, rpm, sel...) shows its value")); return true;
+    case 0: Con.println(F("<enter> run/stop | sel=1|2|b | 75 or rpm=75")); return true;
+    case 1: Con.println(F("Kp= Ki= Kd= iForget= pidRate= | Ke= R= Vo=")); return true;
+    case 2: Con.println(F("tau= ramp= rpmRamp= (all per second)")); return true;
+    case 3: Con.println(F("limitA= limitAGain= iTau= (amps)  limitV= (volts)")); return true;
+    case 4: Con.println(F("trip= tripT=  (overcurrent trip, amps / s)")); return true;
+    case 5: Con.println(F("m measure | p plot | t timing (us) | r clear fault")); return true;
+    case 6: Con.println(F("a name alone (Kp, limitA, rpm, sel...) shows its value")); return true;
 #if ROLE == ROLE_MASTER
-    case 7: Serial.println(F("MASTER: sel=1..6|b|a (3-6 = slave motors)")); return true;
-    case 8: Serial.println(F("totalA= total current budget, amps (0 = off)")); return true;
+    case 7: Con.println(F("MASTER: sel=1..6|b|a (3-6 = slave motors)")); return true;
+    case 8: Con.println(F("totalA= total current budget, amps (0 = off)")); return true;
 #endif
 #if ROLE != ROLE_SLAVE
-    case JOY_HELP_BASE + 0: Serial.println(F("joy=1|0 HC-05 joystick on/off (joy shows its state)")); return true;
-    case JOY_HELP_BASE + 1: Serial.println(F("joyStale= s, stop a held stick after s without msgs")); return true;
+    case JOY_HELP_BASE + 0: Con.println(F("joy=1|0 HC-05 joystick on/off (joy shows its state)")); return true;
+    case JOY_HELP_BASE + 1: Con.println(F("joyStale= s, stop a held stick after s without msgs")); return true;
 #if ROLE == ROLE_MASTER
-    case JOY_HELP_BASE + 2: Serial.println(F("sel=d joystick drive: L=M1,3,5 R=M2,4,6 (drive)")); return true;
+    case JOY_HELP_BASE + 2: Con.println(F("sel=d joystick drive: L=M1,3,5 R=M2,4,6 (drive)")); return true;
 #else
-    case JOY_HELP_BASE + 2: Serial.println(F("sel=d joystick drive: L=M1 R=M2 (drive shows)")); return true;
+    case JOY_HELP_BASE + 2: Con.println(F("sel=d joystick drive: L=M1 R=M2 (drive shows)")); return true;
 #endif
-    case JOY_HELP_BASE + 3: Serial.println(F("pctSpin= joyCurve= spinCurve= joyDead= (percent)")); return true;
+    case JOY_HELP_BASE + 3: Con.println(F("pctSpin= joyCurve= spinCurve= joyDead= (percent)")); return true;
 #endif
 #if ROLE == ROLE_SLAVE
-    case 7: Serial.println(F("SLAVE: run and speed come from the master")); return true;
+    case 7: Con.println(F("SLAVE: run and speed come from the master")); return true;
 #endif
   }
   return false;
@@ -938,26 +1008,26 @@ static void handleCommand(char* cmd) {
 
   if (n == 0) {
 #if ROLE == ROLE_SLAVE
-    Serial.println(F("slave: run comes from the master"));
+    Con.println(F("slave: run comes from the master"));
     return;
 #endif
-    if (faultLatched) { Serial.println(F("fault latched, send r")); return; }
+    if (faultLatched) { Con.println(F("fault latched, send r")); return; }
 #if ROLE == ROLE_MASTER
     runPending = false;                                    // typing <enter> always cancels a waiting auto-start
-    if (remoteFault) { Serial.println(F("fault latched, send r")); return; }
+    if (remoteFault) { Con.println(F("fault latched, send r")); return; }
     if (!run) {                                            // starting: every slave must be answering
       for (uint8_t k = 0; k < NUM_SLAVES; k++) {
-        if (!slaveHealthy(k)) { Serial.print(F("no link to slave ")); Serial.println(k + 1); return; }
+        if (!slaveHealthy(k)) { Con.print(F("no link to slave ")); Con.println(k + 1); return; }
       }
     }
 #endif
     run = !run;
-    Serial.print(F("run = ")); Serial.println(run);
+    Con.print(F("run = ")); Con.println(run);
   } else if (strcmp(cmd, "m") == 0) {
     startJob(JOB_MEASURE);
   } else if (strcmp(cmd, "p") == 0) {
     plotOn = !plotOn;
-    Serial.println(plotOn ? F("Plot on") : F("Plot off"));
+    Con.println(plotOn ? F("Plot on") : F("Plot off"));
   } else if (strcmp(cmd, "t") == 0) {
     startJob(JOB_TIMING);
   } else if (strcmp(cmd, "r") == 0) {
@@ -974,7 +1044,7 @@ static void handleCommand(char* cmd) {
   } else {
     char* eq = strchr(cmd, '=');
     if (!eq) {                                            // a name alone: show its value
-      if (!queryVariable(cmd)) Serial.println(F("Unknown command, h for help"));
+      if (!queryVariable(cmd)) Con.println(F("Unknown command, h for help"));
       return;
     }
     *eq = '\0';
@@ -990,11 +1060,11 @@ static void handleCommand(char* cmd) {
 #endif
       else {
 #if ROLE == ROLE_MASTER
-        Serial.println(F("sel=1..6, b (1+2), a (all) or d (drive)"));
+        Con.println(F("sel=1..6, b (1+2), a (all) or d (drive)"));
 #elif ROLE == ROLE_STANDALONE
-        Serial.println(F("sel=1, 2, b (both), a (all) or d (drive)"));
+        Con.println(F("sel=1, 2, b (both), a (all) or d (drive)"));
 #else
-        Serial.println(F("sel=1, sel=2 or sel=b"));
+        Con.println(F("sel=1, sel=2 or sel=b"));
 #endif
         return;
       }
@@ -1002,20 +1072,20 @@ static void handleCommand(char* cmd) {
 #if ROLE != ROLE_SLAVE
       joyForce = true;                       // the next stick message is applied in the new mode
 #endif
-      Serial.print(F("motor selection = ")); printSel(); Serial.println();
+      Con.print(F("motor selection = ")); printSel(); Con.println();
 #if ROLE == ROLE_MASTER
     } else if (strcmp(name, "totalA") == 0) {
       totalA = constrain((float)atof(val), 0.0f, 500.0f);
-      Serial.print(F("totalA = ")); Serial.println(totalA, 1);
+      Con.print(F("totalA = ")); Con.println(totalA, 1);
 #endif
 #if ROLE != ROLE_SLAVE
     } else if (strcmp(name, "joy") == 0) {
       joyOn = (atof(val) != 0.0);
       joyForce = true;                      // the next joystick message is applied
-      Serial.println(joyOn ? F("joystick on") : F("joystick off"));
+      Con.println(joyOn ? F("joystick on") : F("joystick off"));
     } else if (strcmp(name, "joyStale") == 0) {
       joyStaleS = constrain((float)atof(val), 0.0f, 3600.0f);
-      Serial.print(F("joyStale = ")); Serial.print(joyStaleS, 1); Serial.println(F(" s (0 = off)"));
+      Con.print(F("joyStale = ")); Con.print(joyStaleS, 1); Con.println(F(" s (0 = off)"));
     } else if (joyVarSet(name, (float)atof(val))) {
       // pctSpin, joyCurve, spinCurve or joyDead: the reply was printed
 #endif
@@ -1030,44 +1100,66 @@ static void handleCommand(char* cmd) {
 // Non-blocking line reader (replaces readStringUntil, which can stall up to 1 s).
 // At most ONE command is handled per call, and only when the TX buffer has room
 // for the reply, so queued commands can never make a slice wait on the serial port.
-static void readSerial() {
-  static char buf[40];
-  static uint8_t n = 0;
-  while (Serial.available() > 0) {
-    char c = (char)Serial.read();
+// One line buffer per port. Returns true when it handled a command.
+static bool readPort(Stream& port, char* buf, uint8_t& n, uint8_t cap) {
+  while (port.available() > 0) {
+    char c = (char)port.read();
     if (c == '\r') continue;
     if (c == '\n') {
       buf[n] = '\0';
       n = 0;
       handleCommand(buf);
-      return;                                 // the rest waits for the next pass (10 ms)
-    } else if (n < sizeof(buf) - 1) {
+      return true;                            // the rest waits for the next pass (10 ms)
+    } else if (n < cap - 1) {
       buf[n++] = c;
     } else {
       n = 0;                                  // too long: drop it
     }
   }
+  return false;
+}
+
+static void readSerial() {
+  static char bufU[40];
+  static uint8_t nU = 0;
+#if CONSOLE_BT
+  static char bufC[40];
+  static uint8_t nC = 0;
+  static bool conFirst = false;               // alternate which port goes first, so neither can starve the other
+  conFirst = !conFirst;
+  if (conFirst) { if (readPort(Serial1, bufC, nC, sizeof bufC)) return; }
+#endif
+  if (readPort(Serial, bufU, nU, sizeof bufU)) return;
+#if CONSOLE_BT
+  if (!conFirst) readPort(Serial1, bufC, nC, sizeof bufC);
+#endif
 }
 
 // ------------------------------------------------------------------ setup / loop
 void setup() {
   Serial.begin(115200);
+#if CONSOLE_BT
+  Serial1.begin(115200);                                // console HC-05 (set to 115200 baud with AT+UART=115200,0,0)
+#if CONSOLE_STATE_PIN >= 0
+  pinMode(CONSOLE_STATE_PIN, INPUT);
+#endif
+#endif
   delay(2000);   // give time for the serial monitor to start
 
-  Serial.println(F("SETUP START"));
-  Serial.println(F("Dual G2 High Power Motor Shield, two motors"));
+  Con.println(F("SETUP START"));
+  Con.println(F("Dual G2 High Power Motor Shield, two motors"));
 #if ROLE == ROLE_MASTER
 #if SLAVES_CONNECTED > 1
-  Serial.println(F("role: MASTER, 2 slaves (Serial2, Serial1)"));
+  Con.println(F("role: MASTER, 2 slaves (Serial2, Serial1)"));
 #else
-  Serial.println(F("role: MASTER, 1 slave (Serial2)"));
+  Con.println(F("role: MASTER, 1 slave (Serial2)"));
 #endif
 #elif ROLE == ROLE_SLAVE
-  Serial.println(F("role: SLAVE (master on Serial3)"));
+  Con.println(F("role: SLAVE (master on Serial3)"));
 #endif
-  Serial.print(F("motor PN ")); Serial.print((long)MOTOR_PN);
-  Serial.print(F("  Ke=")); Serial.print(MOTOR_KE, 3); Serial.print(F(" R=")); Serial.print(MOTOR_R, 2);
-  Serial.print(F(" V0=")); Serial.println(MOTOR_V0, 2);
+  Con.print(F("motor PN ")); Con.print((long)MOTOR_PN);
+  Con.print(F("  Ke=")); Con.print(MOTOR_KE, 3); Con.print(F(" R=")); Con.print(MOTOR_R, 2);
+  Con.print(F(" V0=")); Con.println(MOTOR_V0, 2);
   for (uint8_t i = 0; helpLine(i); i++) {}      // blocking prints are fine in setup()
 
   md.init();
@@ -1087,13 +1179,13 @@ void setup() {
 #if ROLE == ROLE_STANDALONE
   run = (START_RUNNING != 0);
 #if START_RUNNING
-  Serial.println(F("auto-start: run = 1"));
+  Con.println(F("auto-start: run = 1"));
 #endif
 #endif
 #if ROLE != ROLE_SLAVE
 #if START_IN_DRIVE
   driveMode = true; sel = SEL_ALL;
-  Serial.println(F("start in drive mode (sel=d)"));
+  Con.println(F("start in drive mode (sel=d)"));
 #endif
   BT.begin(BT_BAUD);                                    // HC-05 on Serial3
 #if BT_STATE_PIN >= 0
@@ -1102,7 +1194,7 @@ void setup() {
 #endif
 #if ROLE == ROLE_MASTER
 #if START_RUNNING
-  Serial.println(F("auto-start: run switches on when every slave answers"));
+  Con.println(F("auto-start: run switches on when every slave answers"));
 #endif
 #if SLAVES_CONNECTED > 1
   Serial1.begin(115200);
@@ -1120,11 +1212,11 @@ void setup() {
   idSlow   = sched.addSlicedTask(slowTask, SLOW_US, SLOW_SLICES, 5000);
   if (idFast < 0 || idMedium < 0 || idSlow < 0) {
     md.disableDrivers();
-    Serial.println(F("scheduler setup failed"));
+    Con.println(F("scheduler setup failed"));
     while (1);
   }
   sched.begin();                  // last thing in setup()
-  Serial.println(F("ready"));
+  Con.println(F("ready"));
 }
 
 void loop() {
