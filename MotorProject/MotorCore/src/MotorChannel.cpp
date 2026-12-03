@@ -79,12 +79,44 @@ void MotorChannel::step(float dtS) {
   float capFrac = (_lim < vFrac) ? _lim : vFrac;
   _pid.setLimits(-capFrac, capFrac);
 
-  // 1) ramp the speed command toward the target
-  float rpmStep = s.rpmRampPerSec * dtS;
-  if (_rpmCmd < _target) {
-    _rpmCmd = constrain(_rpmCmd + rpmStep, -s.rpmMax, _target);
-  } else if (_rpmCmd > _target) {
-    _rpmCmd = constrain(_rpmCmd - rpmStep, _target, s.rpmMax);
+  // 1) ramp the speed command toward the target. Away from zero uses the Inc rate, toward zero the Dec rate;
+  //    a reversal goes toward zero at Dec, then away from zero at Inc, within the same step if need be.
+  {
+    const float incR = s.rpmRampIncPerSec, decR = s.rpmRampDecPerSec;
+    float c = _rpmCmd;
+    const float t = _target;
+    if (c > 0.0f && t < c) {                       // coming down from the positive side
+      float stop = (t > 0.0f) ? t : 0.0f;          // where the Dec part ends
+      float room = c - stop;
+      float can  = decR * dtS;
+      if (can <= room) {
+        c -= can;
+      } else {
+        c = stop;
+        if (t < 0.0f) {                            // crossed zero: the rest of this step is away from zero
+          float left = dtS - room / decR;
+          c = -fminf(-t, incR * left);
+        }
+      }
+    } else if (c < 0.0f && t > c) {                // coming up from the negative side
+      float stop = (t < 0.0f) ? t : 0.0f;
+      float room = stop - c;
+      float can  = decR * dtS;
+      if (can <= room) {
+        c += can;
+      } else {
+        c = stop;
+        if (t > 0.0f) {
+          float left = dtS - room / decR;
+          c = fminf(t, incR * left);
+        }
+      }
+    } else if (t > c) {                            // c >= 0: away from zero
+      c = fminf(c + incR * dtS, t);
+    } else if (t < c) {                            // c <= 0: away from zero
+      c = fmaxf(c - incR * dtS, t);
+    }
+    _rpmCmd = constrain(c, -s.rpmMax, s.rpmMax);
   }
 
   // 2) model-based speed estimate

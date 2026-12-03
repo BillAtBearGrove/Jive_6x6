@@ -9,7 +9,7 @@
 //   of the board. Both motors on a board must be the same type; the Ke= R= Vo= commands can
 //   still tune one motor while running (not saved). To add a motor: one more #elif block below.
 #ifndef MOTOR_PN
-#define MOTOR_PN 1165865
+#define MOTOR_PN 1164046
 #endif
 
 // Motor model, from your measured data:  Ke volts per rpm, R ohms, V0 volts.
@@ -40,7 +40,7 @@ struct MotorSettings {
 
   // ---- PID (same meaning as in your PID class: Ki, Kd, iForget and the
   //      rate limit are per millisecond) ----
-  float Kp = 2.0f;
+  float Kp = 10.0f;
   float Ki = 10.0f;
   float Kd = 5.0f;
   float iForget = 0.005f;
@@ -56,7 +56,9 @@ struct MotorSettings {
   // ---- time-based settings ----
   float rampCountsPerSec = 312.5f;   // output ramp, normal running AND shutdown
                                      // (your 0.25 counts per 0.8 ms step)
-  float rpmRampPerSec    = 200.0f;   // speed-command ramp, rpm per second (200 = 0 to 150 rpm in 0.75 s)
+  float rpmRampIncPerSec = 200.0f;   // speed-command ramp AWAY from zero, rpm per second (200 = 0 to 150 rpm in 0.75 s)
+  float rpmRampDecPerSec = 200.0f;   // speed-command ramp TOWARD zero, rpm per second (a reversal slows at this
+                                     // rate to 0, then speeds up at the Inc rate)
   float currentTauS      = 1.6f;     // current filter time constant (your filt=0.0005 at 0.8 ms)
                                      // used only by the rpm estimate; lower it if you want a faster estimate
 
@@ -64,7 +66,7 @@ struct MotorSettings {
   // The limiter lowers the allowed output while the fast current is above the limit
   // and lets it back up when it is below. Torque follows current, so this is also
   // the torque limit for testing. The master can only lower it (setBudgetLimit).
-  float currentLimitA = 10.0f;        // amps per motor
+  float currentLimitA = 6.0f;        // amps per motor
   float limGain       = 0.5f;        // output fraction per second, per amp over the limit
   float ampsFastTauS  = 0.03f;       // fast current filter used by the limiter and the trip
 

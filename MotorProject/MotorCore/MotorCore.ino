@@ -30,7 +30,7 @@
 //   Ke= R= Vo=                             motor model
 //   tau=           slow current filter (rpm estimate only), seconds
 //   ramp=          output ramp, counts per second (normal running AND shutdown)
-//   rpmRamp=       speed-command ramp, rpm per second
+//   rpmRampInc= rpmRampDec=  speed-command ramp away from / toward zero, rpm per second (rpmRamp= sets both)
 //   limitA=        current limit per motor, amps (use a low value for torque-limited tests)
 //   limitAGain= iTau=  limiter gain, and the fast current filter time constant (seconds)
 //   limitV=        output voltage cap per motor, volts (24 = supply = no cap)
@@ -201,8 +201,30 @@ static void driveMotor(uint8_t i, int cmd) {
   else        md.setM2Speed(cmd);
 }
 
+// What the board saw at the instant a fault latched, so the cause can be told apart:
+//   DRIVER FLT    the Pololu FLT line was low (short circuit, undervoltage or over-temperature)
+//   SOFTWARE TRIP the fast current stayed above trip= for tripT
+// plus the fast current, the slow average, the highest single 2 ms reading since the run started, the
+// command and the limiter state. Printed once after the fault (3 lines); the command  fault  prints it again.
+struct FaultSnap {
+  bool valid; bool f1, f2, o1, o2; uint16_t lowMs;
+  float fast[2], avg[2], pk[2], lim[2], limA[2]; int cmd[2];
+};
+static FaultSnap fsnap = {};
+static uint8_t   faultInfoStep = 0;               // 0 = nothing to print, 1..3 = next line
+static float     rawPk[2] = {0.0f, 0.0f};         // highest raw current reading since start / clear, amps
+static bool      faultLineSeen = false;           // the FAULT line has been printed once, the report may follow
+static uint16_t  fltTicks = 0;                    // how long FLT has been low, in fast ticks
+
 // f1/f2: the driver reported a fault.  o1/o2: the software overcurrent trip fired.
 static void latchFault(bool f1, bool f2, bool o1, bool o2) {
+  fsnap.valid = true; fsnap.f1 = f1; fsnap.f2 = f2; fsnap.o1 = o1; fsnap.o2 = o2;
+  fsnap.lowMs = (uint16_t)((uint32_t)fltTicks * FAST_US / 1000UL);
+  for (uint8_t i = 0; i < NUM_MOTORS; i++) {
+    fsnap.fast[i] = motor[i].ampsFast(); fsnap.avg[i] = motor[i].amps(); fsnap.pk[i] = rawPk[i];
+    fsnap.lim[i] = motor[i].limitFrac(); fsnap.limA[i] = motor[i].limitA(); fsnap.cmd[i] = motor[i].cmd();
+  }
+  faultInfoStep = 1; faultLineSeen = false;
   md.disableDrivers();
   faultLatched = true;
 #if ROLE == ROLE_MASTER
@@ -225,20 +247,31 @@ static void clearFault() {
   for (uint8_t i = 0; i < NUM_MOTORS; i++) { motor[i].stop(); motor[i].clearTrip(); }
   faultOC = false;
   faultLatched = false;
+  rawPk[0] = rawPk[1] = 0.0f;
   run = false;
   Con.println(F("fault cleared, motors stopped. <enter> to run"));
 }
 
 // ------------------------------------------------------------------ tasks
 // Fast task: nothing here may print or wait.
+// The driver's FLT line is not latched by the driver itself (it switches its outputs off and recovers).
+// faultMs = 0: a fault is latched at once (the default). faultMs > 0: FLT must stay low that long
+// (milliseconds, in 2 ms steps) before the sketch latches it, so a brief dip is ridden through.
+float   faultMs = 20.0f;
+
 void fastTask() {
   bool f1 = md.getM1Fault();
   bool f2 = md.getM2Fault();
-  if ((f1 || f2) && !faultLatched) latchFault(f1, f2, false, false);
+  if (f1 || f2) { if (fltTicks < 60000) fltTicks++; } else fltTicks = 0;
+  if ((f1 || f2) && !faultLatched && (float)fltTicks * FAST_US * 1.0e-3f >= faultMs) latchFault(f1, f2, false, false);
   if (faultLatched) return;                     // drivers are off, nothing to measure
 
-  motor[0].updateCurrent(md.getM1CurrentMilliamps() / 1000.0f, FAST_S);   // 1000.0f: float division
-  motor[1].updateCurrent(md.getM2CurrentMilliamps() / 1000.0f, FAST_S);
+  float raw0 = md.getM1CurrentMilliamps() / 1000.0f;                      // 1000.0f: float division
+  float raw1 = md.getM2CurrentMilliamps() / 1000.0f;
+  if (raw0 > rawPk[0]) rawPk[0] = raw0;
+  if (raw1 > rawPk[1]) rawPk[1] = raw1;
+  motor[0].updateCurrent(raw0, FAST_S);
+  motor[1].updateCurrent(raw1, FAST_S);
 
   // Overcurrent trip, separate from the limiter. Checked every fast tick.
   bool o1 = motor[0].tripped();
@@ -678,6 +711,37 @@ static void consoleHeartbeat() {
 }
 #endif
 
+
+// One line per slow pass (3 lines), 100 ms apart.
+static void printFaultInfo() {
+  switch (faultInfoStep) {
+    case 1:
+      if (fsnap.f1 || fsnap.f2) {
+        Con.print(F("cause: DRIVER FLT"));
+        if (fsnap.f1) Con.print(F(" M1"));
+        if (fsnap.f2) Con.print(F(" M2"));
+        Con.print(F(" low ")); Con.print(fsnap.lowMs); Con.println(F(" ms"));
+      } else {
+        Con.print(F("cause: SOFTWARE TRIP (fast current > trip)"));
+        if (fsnap.o1) Con.print(F(" M1"));
+        if (fsnap.o2) Con.print(F(" M2"));
+        Con.println();
+      }
+      break;
+    case 2:
+      Con.print(F("If ")); Con.print(fsnap.fast[0], 1); Con.print(F(" ")); Con.print(fsnap.fast[1], 1);
+      Con.print(F(" | Iavg ")); Con.print(fsnap.avg[0], 1); Con.print(F(" ")); Con.print(fsnap.avg[1], 1);
+      Con.print(F(" | raw pk ")); Con.print(fsnap.pk[0], 1); Con.print(F(" ")); Con.println(fsnap.pk[1], 1);
+      break;
+    default:
+      Con.print(F("cmd ")); Con.print(fsnap.cmd[0]); Con.print(F(" ")); Con.print(fsnap.cmd[1]);
+      Con.print(F(" | lim ")); Con.print(fsnap.lim[0], 2); Con.print(F(" ")); Con.print(fsnap.lim[1], 2);
+      Con.print(F(" | Ilim ")); Con.print(fsnap.limA[0], 1); Con.print(F(" ")); Con.println(fsnap.limA[1], 1);
+      break;
+  }
+  faultInfoStep = (faultInfoStep >= 3) ? 0 : faultInfoStep + 1;
+}
+
 // Slow task: 100 ms period, 10 slices. Slice 0 does housekeeping and starts a plot line.
 void slowTask(uint8_t slice) {
 #if ROLE != ROLE_SLAVE
@@ -691,23 +755,31 @@ void slowTask(uint8_t slice) {
       sched.resetStats();
       statsResetPending = false;
     }
-    if (faultLatched) {
-      Con.print(F("FAULT"));
-      if (faultOC) Con.print(F(" OVERCURRENT"));
-      if (faultM1) Con.print(F(" M1"));
-      if (faultM2) Con.print(F(" M2"));
-      Con.println(F(" - send r to clear"));
-      return;
+    if (faultInfoStep && (faultLineSeen || !faultLatched) && Con.availableForWrite() >= TX_ROOM) { printFaultInfo(); return; }
+    if (faultLatched) {                // the FAULT line is printed once per fault (the fault command repeats the report)
+      if (!faultLineSeen && Con.availableForWrite() >= TX_ROOM) {
+        faultLineSeen = true;
+        Con.print(F("FAULT"));
+        if (faultOC) Con.print(F(" OVERCURRENT"));
+        if (faultM1) Con.print(F(" M1"));
+        if (faultM2) Con.print(F(" M2"));
+        Con.println(F(" - send r to clear"));
+      }
+      return;                           // no plot lines while faulted
     }
 #if ROLE == ROLE_MASTER
-    if (remoteFault) { printRemoteFault(); return; }
+    if (remoteFault) return;                       // reported once, in slice 1; no plot lines while faulted
     if (remoteClearedMsg) { remoteClearedMsg = false; Con.println(F("remote fault cleared. <enter> to run")); return; }
     if (autoRunMsg) { autoRunMsg = false; Con.println(F("all slaves answering: run = 1 (auto-start)")); return; }
 #endif
     plotBusy = plotOn && printJob == JOB_NONE;
   }
 #if ROLE == ROLE_MASTER
-  if (slice == 1 && faultLatched && remoteFault) printRemoteFault();   // both at once: second line, 10 ms later
+  {                                                                    // remote fault line: once per change, 10 ms after a local one
+    static uint8_t remoteShown = 0;
+    if (!remoteFault) remoteShown = 0;
+    else if (slice == 1 && remoteFault != remoteShown && Con.availableForWrite() >= TX_ROOM) { remoteShown = remoteFault; printRemoteFault(); }
+  }
   if (slice == 2 && clearFailedMsg) { clearFailedMsg = false; Con.println(F("remote fault still present")); }
 #endif
   if (plotBusy) plotSlice(slice);
@@ -722,9 +794,9 @@ struct Var {
 };
 
 const Var VARS[] = {
-  {"Kp",      &MotorSettings::Kp,               0.0f,     20.0f},
-  {"Ki",      &MotorSettings::Ki,               0.0f,     20.0f},
-  {"Kd",      &MotorSettings::Kd,               0.0f,     20.0f},
+  {"Kp",      &MotorSettings::Kp,               0.0f,     10.0f},
+  {"Ki",      &MotorSettings::Ki,               0.0f,     1.0f},
+  {"Kd",      &MotorSettings::Kd,               0.0f,     1.0f},
   {"iForget", &MotorSettings::iForget,          0.0f,     1.0f},
   {"pidRate", &MotorSettings::pidRateLim,       0.00001f, 10.0f},
   {"Ke",      &MotorSettings::Ke,               0.01f,    1.0f},
@@ -732,12 +804,13 @@ const Var VARS[] = {
   {"Vo",      &MotorSettings::V0,               0.0f,     3.0f},
   {"tau",     &MotorSettings::currentTauS,      0.001f,   60.0f},
   {"ramp",    &MotorSettings::rampCountsPerSec, 1.0f,     4000.0f},
-  {"rpmRamp", &MotorSettings::rpmRampPerSec,    1.0f,     100000.0f},
+  {"rpmRampInc", &MotorSettings::rpmRampIncPerSec, 1.0f,   100000.0f},   // away from zero
+  {"rpmRampDec", &MotorSettings::rpmRampDecPerSec, 1.0f,   100000.0f},   // toward zero
   {"limitA",      &MotorSettings::currentLimitA, 0.1f,     40.0f},     // amps (also the test torque limit)
   {"limitAGain",  &MotorSettings::limGain,       0.01f,    5.0f},
   {"limitV",      &MotorSettings::limitV,        0.1f,     60.0f},    // volts: output voltage cap
   {"iTau",    &MotorSettings::ampsFastTauS,     0.002f,   1.0f},      // fast current filter, seconds
-  {"trip",    &MotorSettings::tripAmps,         1.0f,     60.0f},     // amps
+  {"trip",    &MotorSettings::tripAmps,         1.0f,     100.0f},     // amps
   {"tripT",   &MotorSettings::tripTimeS,        0.01f,    10.0f},     // seconds
 };
 const uint8_t NUM_VARS = sizeof(VARS) / sizeof(VARS[0]);
@@ -788,6 +861,19 @@ static void setTargets(float rpm) {
 // A name typed on its own ("Kp", "limitA", "rpm", "sel") prints the current value for
 // both motors. Returns false if the name is not known. One line, under 58 bytes.
 static bool queryVariable(const char* name) {
+  if (strcmp(name, "rpmRamp") == 0) {                    // one line: M1 and M2, Inc then Dec
+    Con.print(F("rpmRamp inc ")); Con.print(motor[0].s.rpmRampIncPerSec, 0); Con.print(F("/")); Con.print(motor[1].s.rpmRampIncPerSec, 0);
+    Con.print(F(" dec ")); Con.print(motor[0].s.rpmRampDecPerSec, 0); Con.print(F("/")); Con.println(motor[1].s.rpmRampDecPerSec, 0);
+    return true;
+  }
+  if (strcmp(name, "fault") == 0) {
+    if (fsnap.valid) faultInfoStep = 1; else Con.println(F("no fault recorded"));
+    return true;
+  }
+  if (strcmp(name, "faultMs") == 0) {
+    Con.print(F("faultMs = ")); Con.println(faultMs, 0);
+    return true;
+  }
   if (strcmp(name, "sel") == 0) {
     Con.print(F("motor selection = ")); printSel(); Con.println();
     return true;
@@ -795,8 +881,8 @@ static bool queryVariable(const char* name) {
 #if ROLE == ROLE_MASTER
   if (strcmp(name, "rpm") == 0) {
     Con.print(F("rpm M1-6:"));
-    for (uint8_t i = 0; i < NUM_MOTORS; i++)     { Con.print(' '); Con.print(rpmTarget[i], 1); }
-    for (uint8_t i = 0; i < 2 * NUM_SLAVES; i++) { Con.print(' '); Con.print(remoteRpm[i], 1); }
+    for (uint8_t i = 0; i < NUM_MOTORS; i++)     { Con.print(F(" ")); Con.print(rpmTarget[i], 1); }
+    for (uint8_t i = 0; i < 2 * NUM_SLAVES; i++) { Con.print(F(" ")); Con.print(remoteRpm[i], 1); }
     Con.println();
     return true;
   }
@@ -824,7 +910,7 @@ static bool queryVariable(const char* name) {
     if (btBadRawLen == 0) { Con.println(F("joyRaw: nothing rejected yet")); return true; }
     Con.print(F("bad:"));
     for (uint8_t i = 0; i < btBadRawLen; i++) {
-      Con.print(' ');
+      Con.print(F(" "));
       Con.print("0123456789ABCDEF"[btBadRaw[i] >> 4]);
       Con.print("0123456789ABCDEF"[btBadRaw[i] & 15]);
     }
@@ -857,6 +943,16 @@ static bool queryVariable(const char* name) {
 }
 
 static void setVariable(const char* name, float v) {
+  if (strcmp(name, "rpmRamp") == 0) {                    // both directions at once, one reply line
+    if ((sel & ((1 << NUM_MOTORS) - 1)) == 0) { Con.println(F("settings: type them on that board's USB")); return; }
+    float val = constrain(v, 1.0f, 100000.0f);
+    for (uint8_t i = 0; i < NUM_MOTORS; i++) {
+      if (sel & (1 << i)) { motor[i].s.rpmRampIncPerSec = val; motor[i].s.rpmRampDecPerSec = val; motor[i].applySettings(); }
+    }
+    Con.print(F("rpmRamp (inc+dec) = ")); Con.print(val, 1);
+    Con.print(F(" on motor ")); printSel(); Con.println();
+    return;
+  }
   for (uint8_t k = 0; k < NUM_VARS; k++) {
     if (strcmp(name, VARS[k].name) == 0) {
       if ((sel & ((1 << NUM_MOTORS) - 1)) == 0) {          // only slave motors selected
@@ -894,7 +990,7 @@ static bool measureLine(uint8_t i) {
     }
     if (k == NUM_SLAVES) {
       Con.print(F("budget:"));
-      for (uint8_t j = 0; j < NUM_SEL; j++) { Con.print(' '); Con.print(lastBudget[j], 1); }
+      for (uint8_t j = 0; j < NUM_SEL; j++) { Con.print(F(" ")); Con.print(lastBudget[j], 1); }
       Con.println();
       return true;
     }
@@ -944,9 +1040,9 @@ static bool helpLine(uint8_t i) {
   switch (i) {
     case 0: Con.println(F("<enter> run/stop | sel=1|2|b | 75 or rpm=75")); return true;
     case 1: Con.println(F("Kp= Ki= Kd= iForget= pidRate= | Ke= R= Vo=")); return true;
-    case 2: Con.println(F("tau= ramp= rpmRamp= (all per second)")); return true;
+    case 2: Con.println(F("tau= ramp= rpmRampInc= rpmRampDec= (per second)")); return true;
     case 3: Con.println(F("limitA= limitAGain= iTau= (amps)  limitV= (volts)")); return true;
-    case 4: Con.println(F("trip= tripT=  (overcurrent trip, amps / s)")); return true;
+    case 4: Con.println(F("trip= tripT= faultMs= (A, s, ms; ms 0 = off)")); return true;
     case 5: Con.println(F("m measure | p plot | t timing (us) | r clear fault")); return true;
     case 6: Con.println(F("a name alone (Kp, limitA, rpm, sel...) shows its value")); return true;
 #if ROLE == ROLE_MASTER
@@ -1022,6 +1118,7 @@ static void handleCommand(char* cmd) {
     }
 #endif
     run = !run;
+    if (run) rawPk[0] = rawPk[1] = 0.0f;                  // peak readings count from the start
     Con.print(F("run = ")); Con.println(run);
   } else if (strcmp(cmd, "m") == 0) {
     startJob(JOB_MEASURE);
@@ -1089,6 +1186,9 @@ static void handleCommand(char* cmd) {
     } else if (joyVarSet(name, (float)atof(val))) {
       // pctSpin, joyCurve, spinCurve or joyDead: the reply was printed
 #endif
+    } else if (strcmp(name, "faultMs") == 0) {
+      faultMs = constrain((float)atof(val), 0.0f, 500.0f);
+      Con.print(F("faultMs = ")); Con.println(faultMs, 0);
     } else if (strcmp(name, "rpm") == 0) {
       setTargets(atof(val));
     } else {
