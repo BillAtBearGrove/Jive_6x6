@@ -91,7 +91,7 @@ int main() {
   check(has("or d (drive)") && driveMode, "sel=3 does not exist on a standalone board");
 
   printf("\n== help and prints ==\n");
-  Serial.out.clear(); send("h\n"); runFor(1.5);
+  Serial.out.clear(); send("?\n"); runFor(1.5);
   check(has("joy=1|0") && has("sel=d joystick drive: L=M1 R=M2") && has("pctSpin= joyCurve="), "h lists the joystick lines (and none are skipped)");
   check(!has("MASTER") && !has("SLAVE"), "no master / slave lines on a standalone board");
   check(Serial.blockEvents == 0, "no print blocked (%ld events)", Serial.blockEvents);

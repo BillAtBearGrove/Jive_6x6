@@ -55,6 +55,42 @@ int main() {
   a = Serial.out.find("rc:"); b = Serial.out.find('\n', a);
   float e2, rc2, r2; sscanf(Serial.out.substr(a, b - a).c_str(), "rc:%f,r:%f,e:%f", &rc2, &r2, &e2);
   check(fabs(e2 - 10.0f * (rc2 - r2)) < 1.0, "pscale=10 multiplies e (%.2f vs %.2f)", e2, 10.0f * (rc2 - r2));
+  // R*I term is released while the command is coming down
+  send("psel=1\n"); send("pscale=1\n"); send("rpm=80\n"); runFor(3.0);
+  send("rpmRampDec=70\n"); runFor(0.2); send("rpm=20\n"); runFor(0.05);
+  float g1 = motor[0].riGain();
+  runFor(0.2); Serial.out.clear(); runFor(0.2);
+  a = Serial.out.find("rc:"); b = Serial.out.find('\n', a);
+  float rcd, rd, ed, cd, pd, id, dd, fd; sscanf(Serial.out.substr(a, b - a).c_str(), "rc:%f,r:%f,e:%f,c:%f,p:%f,i:%f,d:%f,f:%f", &rcd, &rd, &ed, &cd, &pd, &id, &dd, &fd);
+  check(g1 > 0.0f && g1 < 1.0f, "release is slewed, not a step (riGain %.2f 50 ms into the slowdown)", g1);
+  check(rcd > 20.5 && fabs(fd - (motor[0].s.V0 + motor[0].s.Ke * rcd) / motor[0].s.supplyV * 400.0f) < 1.5, "slowing: f has no R*I part (rc %.1f, f %.1f)", rcd, fd);
+  send("rpmRampDec=140\n"); runFor(0.2);
+  // burst mode
+  send("rpm=80\n"); runFor(4.0);
+  check(motor[0].riGain() > 0.99f, "R*I term fully back after the command settles (%.2f)", motor[0].riGain());
+  float rBase = motor[0].rpmEst();
+  send("iBurst=8\n"); runFor(0.3); check(has("iBurst = 8 (burst on)"), "iBurst=8 accepted");
+  runFor(4.0);
+  check(fabs(motor[0].rpmEst() - rBase) < 3.0, "burst mode: same estimate (%.1f vs %.1f rpm)", motor[0].rpmEst(), rBase);
+  send("iBurst=99\n"); runFor(0.3); check(iBurst == 32, "iBurst clamps to 32");
+  runFor(1.0);
+  send("iBurst=0\n"); runFor(0.3); check(iBurst == 1, "iBurst clamps to 1 (off)");
+  send("iBurst\n"); runFor(0.3); check(has("iBurst = 1"), "iBurst reads back");
+  runFor(2.0);
+  check(fabs(motor[0].rpmEst() - rBase) < 3.0, "burst off again: back to the same estimate (%.1f)", motor[0].rpmEst());
+  // h: snapshot of the settings
+  send("p\n"); runFor(0.3);
+  Serial.out.clear(); send("h\n"); runFor(1.0);
+  check(has("Kp=0.003 Ki=0.003 Kd=0.002 iForget=0"), "h shows the PID values with only the digits they need");
+  check(has("pidRate=0.0015") && has("tau=0.2") && has("ffRI=1 riSlew=5") && has("iBurst=1"), "h shows pidRate, tau, ffRI, riSlew, iBurst");
+  check(has("rampInc=300 rampDec=900 rpmRampInc=40 rpmRampDec=140"), "h shows the ramps");
+  check(has("limitA=20") && has("limitV=24") && has("faultMs=20") && has("psel=") && has("pctSpin=0.3"), "h shows limits, faultMs, psel, joystick values");
+  check(!has("\nM2 "), "no M2 lines while M1 and M2 match");
+  send("sel=2\n"); send("Kp=0.01\n"); send("sel=b\n");
+  Serial.out.clear(); send("h\n"); runFor(1.0);
+  check(has("Kp=0.003 ") && has("\nM2 Kp=0.01"), "h lists a different M2 value after the main block");
+  check(Serial.blockEvents == 0, "no print blocked while h prints");
+  send("sel=2\n"); send("Kp=0.003\n"); send("sel=b\n"); send("p\n"); runFor(0.2);
   send("psel=2\n"); Serial.out.clear(); runFor(0.4);
   a = Serial.out.find("rc:"); b = Serial.out.find('\n', a);
   float rcm2 = -1; sscanf(Serial.out.substr(a, b - a).c_str(), "rc:%f", &rcm2);

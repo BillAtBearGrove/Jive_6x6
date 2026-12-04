@@ -75,6 +75,16 @@ FAULT CAUSE REPORT
 Feedforward
   feedforward = (Vo*sign + Ke*rpmCmd + ffRI*R*I) / supplyV, I = slow filtered current. ffRI= (default 1) sets the share of the R*I load term, 0 = off.
 
+h and ?
+  h prints a snapshot of every setting with its current value, in the form you can type back (Kp=0.003 ...). Values are M1's;
+  a setting where M2 differs is listed again afterwards as 'M2 name=value'. ? prints the command list (also printed at power-up).
+
+R*I release and burst sampling
+  The R*I term is released while the speed command is coming down (or reversing) and eased back in at riSlew= per second (default 5 = 0.2 s).
+  iBurst=N (1..32, default 1 = off) averages N current readings right before each motor's step and feeds the slow filter (tau) from them,
+  instead of from the 2 ms task. The 2 ms task still does the limiter and trip. With burst on the ADC clock runs at /32 (26 us per reading).
+  Each burst costs about N x 40 us per motor per 10 ms. Check with the t command. Burst mode should let tau go lower with less noise.
+
 PID tuning plot
   p turns the plot on. psel=0 is the normal plot (I1 I2 r1 r2 c1 c2 f1 f2). psel=1 / psel=2 plot the PID of motor 1 / motor 2:
     rc  speed command after the rate limit (rpm)       r  rpm estimate (the PID feedback)

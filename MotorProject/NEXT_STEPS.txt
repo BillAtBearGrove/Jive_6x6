@@ -1,0 +1,35 @@
+Next steps (saved 2026-12-03)
+
+State: tau 0.2, PID plot (psel=1/2, pscale=), feedforward = Vo*sign + Ke*rpm + ffRI*R*I.
+Bench finding: with Kp=Ki=Kd=0, ffRI 0.3-0.35 runs smooth; above 0.5 it is jerky (R*I is positive feedback).
+The last capture was all idle zeros, so there is no usable data yet.
+
+Capture to take:
+  psel=1, Kp=0 Ki=0 Kd=0, ffRI=0.3, p (plot on)
+  rpm=80, wait about 6 s (payload on if possible), rpm=0, p (plot off)
+  Paste the lines from the start of the move through the stop.
+  Look at: r settling near rc (feedforward quality), c, f.
+
+Then tune: Kp first (Ki=0 Kd=0), then Kd, then Ki (start about 0.0002-0.0005). iForget stays 0.
+Temporary for step tests: rpmRampInc about 200, rpmRampDec about 400; put back to 40 / 140 afterwards.
+Possible later: gate the R*I term while decelerating (current sensor reads magnitude only); fit Ke/R/Vo; supply voltage / bulk capacitor for the FLT blips.
+
+Added 2026-12-04
+- R*I term is released (set to 0) while the speed command is coming down (MotorChannel.cpp, "slowing"). It switches off and on as a step.
+  KEEP IN MIND: add a slew (rate limit) on that release / re-engage only, not on the term's normal tracking (avoids stacking with tau).
+- Burst current sampling (oversample + average right before each motor's step, iBurst setting): proposed, not decided.
+- User is looking at adding a tone wheel for direct speed measurement. Plan then: model feedforward (Vo + Ke*rpm + R*I) with PID on measured speed.
+  Things to settle: pulses per rev and where it is mounted (motor shaft before the gearbox gives more pulses), one sensor or two (quadrature gives direction),
+  interrupt pins free on the Mega vs the shield pins, period measurement between edges (counting is too coarse at low rpm).
+
+Parked (2026-12-04): tone wheel / speed measurement, until burst mode is tested and the feedforward is tuned.
+  Sizing so far: 4 in wheel, ~24 slots (12 mm pitch, 5 mm beam), two sensors 1.25 pitches apart (quadrature) on the OUTPUT shaft.
+  Edge gaps with quadrature: ~4 ms at 150 rpm, ~62 ms at 10 rpm. Single sensor, one edge type: ~17 ms / ~250 ms.
+  Inputs: 4 per Mega on the analog header A8-A15 (pins 62-69) with pin-change interrupts storing micros(); avoid 18/19 (Serial1), 14-17 (Serial2/3).
+  Shield pins used (check the Pololu guide): D4, D6, D7, D8 confirmed; D9, D10, D12, A0, A1 from memory.
+  Control plan: model feedforward (Vo + Ke*rpm + R*I) and PID on measured speed; below a low-speed threshold use feedforward only;
+  cap the speed between edges at pitch / time since last edge; no edges with high command and current = stall.
+
+Added 2026-12-04 (afternoon): built R*I release with slew (riSlew=, default 5/s) and burst sampling (iBurst=, default 1 = off).
+  To test: iBurst=8 (try 16), then lower tau (0.2 -> 0.05) and compare noise in r / f / c with psel=1. Use t to check the timing cost.
+  Compare ffRI ceiling with and without burst (it was 0.35 without).

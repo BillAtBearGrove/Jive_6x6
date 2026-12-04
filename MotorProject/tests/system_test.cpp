@@ -309,7 +309,7 @@ int main() {
   printf("\n== slaves have no joystick / drive mode ==\n");
   S1::Serial.out.clear(); sendS1("sel=d\n"); sendS1("joy\n"); sendS1("drive\n");
   check(!S1::driveMode && has(S1::Serial, "sel=1, sel=2 or sel=b") && !has(S1::Serial, "joystick") && !has(S1::Serial, "drive on"), "a slave refuses sel=d and has no joy / drive commands");
-  S1::Serial.out.clear(); S1::Serial.blockEvents = 0; sendS1("h\n"); runFor(1.5);
+  S1::Serial.out.clear(); S1::Serial.blockEvents = 0; sendS1("?\n"); runFor(1.5);
   check(has(S1::Serial, "SLAVE:") && !has(S1::Serial, "pctSpin") && !has(S1::Serial, "joystick"), "a slave's help has no joystick lines");
 
   printf("\n== TX buffers ==\n");

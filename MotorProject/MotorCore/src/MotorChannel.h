@@ -37,13 +37,14 @@ struct MotorSettings {
   float Ke = MOTOR_KE;        // volts per rpm
   float R  = MOTOR_R;         // ohms
   float V0 = MOTOR_V0;        // volts
-  float ffRI = 0.3f;                 // fraction of R*I (filtered current) added to the feedforward: 1 = full, 0 = off
+  float riSlewPerSec = 5.0f;         // the R*I term is released / re-engaged at this rate (1.0 = full in one second)
+  float ffRI = 1.0f;                 // fraction of R*I (filtered current) added to the feedforward: 1 = full, 0 = off
 
   // ---- PID (same meaning as in your PID class: Ki, Kd, iForget and the
   //      rate limit are per millisecond) ----
-  float Kp = 0.000f;
-  float Ki = 0.000f;
-  float Kd = 0.000f;
+  float Kp = 0.0030f;
+  float Ki = 0.0030f;
+  float Kd = 0.0020f;
   float iForget = 0.00f;
   float pidRateLim = 0.0015f;  // PID output change per ms (output range is -1..1)
 
@@ -87,6 +88,11 @@ public:
   // Fast task: feed in a raw current reading in amps.
   void updateCurrent(float ampsRaw, float dtS);
 
+  // Burst mode: the sketch averages several readings just before the step and gives the result here. While
+  // burst mode is on, the slow filter (rpm estimate, R*I term) is fed from this and not from the fast task.
+  void setBurstMode(bool on) { _burstOn = on; }
+  void setBurstAmps(float ampsAvg, float dtS);
+
   // Medium task: set the wanted speed, then run one control step.
   void setTarget(float rpm);
   void step(float dtS);
@@ -114,6 +120,7 @@ public:
   float pidI() const { return _pid.lastI(); }
   float pidD() const { return _pid.lastD(); }
   float ffTerm() const { return _ffTerm; }
+  float riGain() const { return _riGain; }
   int   cmd()    const { return _cmd; }      // value to send to the driver
 
 private:
@@ -132,6 +139,8 @@ private:
   bool  _tripped = false;
   float _pidOut = 0.0f;
   float _ffTerm = 0.0f;
+  float _riGain = 1.0f;      // 1 = R*I term fully applied, 0 = released (slowing down)
+  bool  _burstOn = false;
   float _cmdF = 0.0f;        // command before rounding (keeps the ramp fractions)
   int   _cmd = 0;
 };

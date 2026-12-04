@@ -28,7 +28,10 @@
 //   75             set speed in rpm        rpm=75      same thing
 //   Kp= Ki= Kd= iForget= pidRate=          PID settings (per ms, as in your PID class)
 //   Ke= R= Vo=                             motor model (feedforward = Vo + Ke*rpm + ffRI*R*I)
-//   ffRI=          share of the R*I load term in the feedforward (1 = full, 0 = off)
+//   ffRI=          share of the R*I load term in the feedforward (1 = full, 0 = off). The term is released while the
+//                  speed command is coming down and eased back in at riSlew= (per second)
+//   iBurst=        1..32: average that many current readings just before each motor's step and feed the slow
+//                  filter (tau) from them (1 = off). Shorter tau is possible with less noise. Check timing with t.
 //   tau=           slow current filter (rpm estimate only), seconds
 //   rampInc= rampDec=  output ramp away from / toward zero, counts per second (ramp= sets both; Dec is also the
 //                  shutdown and fault ramp)
@@ -39,7 +42,7 @@
 //   trip= tripT=   overcurrent trip: amps, and how long (seconds) it must last. The trip is
 //                  separate from the limit: keep trip well above limit.
 //   psel=0|1|2     plot type: 0 normal, 1 = M1 PID plot, 2 = M2 PID plot (rc r e c p i d f); pscale= multiplies e p i d
-//   m  measure     p  plot on/off     t  task timing     r  clear a latched fault     h  help
+//   m  measure     p  plot on/off     t  task timing     r  clear a latched fault     h  every setting with its value (paste it back to me)     ?  command list
 //   Type any setting's name on its own (Kp, limitA, tau, rpm, sel ...) to read its value.
 // HC-05 joystick (master and standalone; the slaves have none): sel=d makes it drive the machine. X and Y
 //   become a left speed (M1; master: also M3, M5) and a right speed (M2; master: also M4, M6). It is the
@@ -195,7 +198,7 @@ MotorLink masterLink(Serial3, LINK_TIMEOUT_MS);
 #endif
 
 // Multi-line output (m, t, h) is printed one line per medium-task pass.
-const uint8_t JOB_NONE = 0, JOB_MEASURE = 1, JOB_TIMING = 2, JOB_HELP = 3;
+const uint8_t JOB_NONE = 0, JOB_MEASURE = 1, JOB_TIMING = 2, JOB_HELP = 3, JOB_VALUES = 4;
 uint8_t printJob = JOB_NONE;
 uint8_t printIdx = 0;
 bool    statsResetPending = false;   // reset task timing stats from the slow task, never mid-print
@@ -263,6 +266,16 @@ static void clearFault() {
 // faultMs = 0: a fault is latched at once (default 20). faultMs > 0: FLT must stay low that long
 // (milliseconds, in 2 ms steps) before the sketch latches it, so a brief dip is ridden through.
 float   faultMs = 20.0f;
+
+// Burst current sampling (iBurst readings averaged right before each motor's step). 1 = off (default).
+uint8_t iBurst = 1;
+const uint8_t IBURST_MAX = 32;
+static void applyBurstMode() {
+  for (uint8_t i = 0; i < 2; i++) motor[i].setBurstMode(iBurst > 1);
+#ifdef ADCSRA
+  ADCSRA = (ADCSRA & ~0x07) | (iBurst > 1 ? 0x05 : 0x07);    // ADC clock /32 (26 us per reading) in burst mode, /128 (Arduino default) otherwise
+#endif
+}
 
 void fastTask() {
   bool f1 = md.getM1Fault();
@@ -625,6 +638,11 @@ static void btHeartbeat() {
 
 static void runMotor(uint8_t i) {
   if (faultLatched) return;
+  if (iBurst > 1) {                                   // average a burst of readings, then run this motor's step straight away
+    uint32_t sum = 0;
+    for (uint8_t n = 0; n < iBurst; n++) sum += (i == 0) ? md.getM1CurrentMilliamps() : md.getM2CurrentMilliamps();
+    motor[i].setBurstAmps((float)sum / ((float)iBurst * 1000.0f), MEDIUM_S);
+  }
   motor[i].setTarget(run ? rpmTarget[i] : 0.0f);
   motor[i].step(MEDIUM_S);
   driveMotor(i, motor[i].cmd());
@@ -832,6 +850,7 @@ const Var VARS[] = {
   {"Ke",      &MotorSettings::Ke,               0.01f,    1.0f},
   {"R",       &MotorSettings::R,                0.01f,    20.0f},
   {"Vo",      &MotorSettings::V0,               0.0f,     3.0f},
+  {"riSlew",  &MotorSettings::riSlewPerSec,     0.1f,     100.0f},    // R*I release / re-engage rate, per second
   {"ffRI",    &MotorSettings::ffRI,             0.0f,     2.0f},      // feedforward share of R*I
   {"tau",     &MotorSettings::currentTauS,      0.001f,   60.0f},
   {"rampInc", &MotorSettings::rampIncCountsPerSec, 1.0f,  4000.0f},     // away from zero
@@ -909,6 +928,10 @@ static bool queryVariable(const char* name) {
   }
   if (strcmp(name, "faultMs") == 0) {
     Con.print(F("faultMs = ")); Con.println(faultMs, 0);
+    return true;
+  }
+  if (strcmp(name, "iBurst") == 0) {
+    Con.print(F("iBurst = ")); Con.println(iBurst);
     return true;
   }
   if (strcmp(name, "psel") == 0) {
@@ -1087,22 +1110,27 @@ static bool timingLine(uint8_t i) {
 
 #undef JOY_HELP_BASE
 #if ROLE == ROLE_MASTER
-#define JOY_HELP_BASE 9              // the master has two more help lines before the joystick ones
+#define JOY_HELP_BASE 14             // the master has two more help lines before the joystick ones
 #else
-#define JOY_HELP_BASE 7
+#define JOY_HELP_BASE 12
 #endif
 static bool helpLine(uint8_t i) {
   switch (i) {
-    case 0: Con.println(F("<enter> run/stop | sel=1|2|b | 75 or rpm=75")); return true;
-    case 1: Con.println(F("Kp= Ki= Kd= iForget= pidRate= | Ke= R= Vo= ffRI=")); return true;
-    case 2: Con.println(F("tau= rampInc/Dec= rpmRampInc/Dec= (per s)")); return true;
-    case 3: Con.println(F("limitA= limitAGain= iTau= (amps)  limitV= (volts)")); return true;
-    case 4: Con.println(F("trip= tripT= faultMs= (A, s, ms; ms 0 = off)")); return true;
-    case 5: Con.println(F("m measure | p plot (psel=0..2, pscale=) | t timing | r clear")); return true;
-    case 6: Con.println(F("a name alone (Kp, limitA, rpm, sel...) shows its value")); return true;
+    case 0:  Con.println(F("<enter> run/stop | sel=1|2|b | 75 or rpm=75")); return true;
+    case 1:  Con.println(F("PID (per ms): Kp= Ki= Kd= iForget= pidRate=")); return true;
+    case 2:  Con.println(F("model: Ke= R= Vo= | ffRI= (R*I share) riSlew= (/s)")); return true;
+    case 3:  Con.println(F("tau= slow current filter, s (rpm estimate, R*I)")); return true;
+    case 4:  Con.println(F("iBurst= 1..32 current burst average (1 = off)")); return true;
+    case 5:  Con.println(F("ramps /s: rampInc= rampDec= (counts) ramp= both")); return true;
+    case 6:  Con.println(F("rpm ramps /s: rpmRampInc= rpmRampDec= rpmRamp= both")); return true;
+    case 7:  Con.println(F("limits: limitA= limitAGain= iTau= limitV= (A, V)")); return true;
+    case 8:  Con.println(F("trip= tripT= (A, s) | faultMs= (ms, 0 = off)")); return true;
+    case 9:  Con.println(F("p plot | psel=0|1|2 type | pscale= scales e p i d")); return true;
+    case 10: Con.println(F("m measure | t timing (us) | r clear | fault cause")); return true;
+    case 11: Con.println(F("a name alone (Kp, limitA, rpm, sel...) shows its value")); return true;
 #if ROLE == ROLE_MASTER
-    case 7: Con.println(F("MASTER: sel=1..6|b|a (3-6 = slave motors)")); return true;
-    case 8: Con.println(F("totalA= total current budget, amps (0 = off)")); return true;
+    case 12: Con.println(F("MASTER: sel=1..6|b|a (3-6 = slave motors)")); return true;
+    case 13: Con.println(F("totalA= total current budget, amps (0 = off)")); return true;
 #endif
 #if ROLE != ROLE_SLAVE
     case JOY_HELP_BASE + 0: Con.println(F("joy=1|0 HC-05 joystick on/off (joy shows its state)")); return true;
@@ -1115,8 +1143,113 @@ static bool helpLine(uint8_t i) {
     case JOY_HELP_BASE + 3: Con.println(F("pctSpin= joyCurve= spinCurve= joyDead= (percent)")); return true;
 #endif
 #if ROLE == ROLE_SLAVE
-    case 7: Con.println(F("SLAVE: run and speed come from the master")); return true;
+    case 12: Con.println(F("SLAVE: run and speed come from the master")); return true;
 #endif
+  }
+  return false;
+}
+
+// ---- 'h': a snapshot of every setting and its value, in the form you can type back (Kp=0.003 ...) ----
+// Numbers print with only the digits they need. Values are M1's; a setting whose M2 value is different
+// is listed again afterwards as "M2 name=value". Every line stays under 58 bytes.
+static void printNum(float v) {
+  if (v < 0) { Con.print('-'); v = -v; }
+  uint8_t dec = (v >= 100.0f) ? 0 : (v >= 10.0f) ? 1 : (v >= 1.0f) ? 2 : (v >= 0.1f) ? 3 : (v >= 0.01f) ? 4 : 6;
+  long scale = 1;
+  for (uint8_t d = 0; d < dec; d++) scale *= 10;
+  long n = (long)(v * (float)scale + 0.5f);
+  Con.print(n / scale);
+  long f = n % scale;
+  if (f != 0) {
+    Con.print('.');
+    uint8_t digits = dec;
+    while (f % 10 == 0) { f /= 10; digits--; }           // drop trailing zeros
+    char buf[8]; uint8_t k = digits;
+    buf[k] = '\0';
+    while (k > 0) { buf[--k] = '0' + (f % 10); f /= 10; }
+    Con.print(buf);
+  }
+}
+
+static bool settingValue(const char* name, uint8_t m, float& v) {
+  for (uint8_t k = 0; k < NUM_VARS; k++) {
+    if (strcmp(name, VARS[k].name) == 0) { v = motor[m].s.*(VARS[k].field); return true; }
+  }
+  if (strcmp(name, "faultMs") == 0) { v = faultMs; return true; }
+  if (strcmp(name, "iBurst") == 0)  { v = iBurst;  return true; }
+  if (strcmp(name, "psel") == 0)    { v = psel;    return true; }
+  if (strcmp(name, "pscale") == 0)  { v = pscale;  return true; }
+#if ROLE != ROLE_SLAVE
+  for (uint8_t k = 0; k < NUM_JOYVARS; k++) {
+    if (strcmp(name, JOYVARS[k].name) == 0) { v = *JOYVARS[k].v; return true; }
+  }
+  if (strcmp(name, "joyStale") == 0) { v = joyStaleS; return true; }
+  if (strcmp(name, "joy") == 0)      { v = joyOn ? 1.0f : 0.0f; return true; }
+#endif
+#if ROLE == ROLE_MASTER
+  if (strcmp(name, "totalA") == 0)   { v = totalA; return true; }
+#endif
+  return false;
+}
+
+static const char* const VL_PID[]   = {"Kp", "Ki", "Kd", "iForget"};
+static const char* const VL_MODEL[] = {"pidRate", "Ke", "R", "Vo"};
+static const char* const VL_FF[]    = {"ffRI", "riSlew", "tau", "iBurst"};
+static const char* const VL_RAMP[]  = {"rampInc", "rampDec", "rpmRampInc", "rpmRampDec"};
+static const char* const VL_LIM[]   = {"limitA", "limitAGain", "iTau", "limitV"};
+static const char* const VL_TRIP[]  = {"trip", "tripT", "faultMs"};
+static const char* const VL_PLOT[]  = {"psel", "pscale"};
+#if ROLE != ROLE_SLAVE
+static const char* const VL_JOY[]   = {"pctSpin", "joyCurve", "spinCurve", "joyDead"};
+static const char* const VL_JOY2[]  = {"joy", "joyStale"};
+#endif
+#if ROLE == ROLE_MASTER
+static const char* const VL_TOT[]   = {"totalA"};
+#endif
+struct VLine { const char* const* names; uint8_t n; };
+#define VL(a) {a, (uint8_t)(sizeof(a) / sizeof(a[0]))}
+static const VLine VLINES[] = {
+  VL(VL_PID), VL(VL_MODEL), VL(VL_FF), VL(VL_RAMP), VL(VL_LIM), VL(VL_TRIP), VL(VL_PLOT),
+#if ROLE != ROLE_SLAVE
+  VL(VL_JOY), VL(VL_JOY2),
+#endif
+#if ROLE == ROLE_MASTER
+  VL(VL_TOT),
+#endif
+};
+const uint8_t NUM_VLINES = sizeof(VLINES) / sizeof(VLINES[0]);
+
+static bool valuesLine(uint8_t i) {
+  if (i == 0) {
+    Con.println(F("settings (M1; M2 listed after if different):"));
+    return true;
+  }
+  i--;
+  if (i == 0) {                                          // selection and run state
+    Con.print(F("sel=")); printSel(); Con.print(F(" run=")); Con.println(run ? 1 : 0);
+    return true;
+  }
+  i--;
+  if (i < NUM_VLINES) {
+    for (uint8_t k = 0; k < VLINES[i].n; k++) {
+      float v = 0.0f;
+      if (!settingValue(VLINES[i].names[k], 0, v)) continue;
+      if (k > 0) Con.print(' ');
+      Con.print(VLINES[i].names[k]); Con.print('='); printNum(v);
+    }
+    Con.println();
+    return true;
+  }
+  i -= NUM_VLINES;
+  uint8_t found = 0;
+  for (uint8_t k = 0; k < NUM_VARS; k++) {                // settings where M2 differs from M1
+    float a = motor[0].s.*(VARS[k].field), b = motor[1].s.*(VARS[k].field);
+    if (a == b) continue;
+    if (found == i) {
+      Con.print(F("M2 ")); Con.print(VARS[k].name); Con.print('='); printNum(b); Con.println();
+      return true;
+    }
+    found++;
   }
   return false;
 }
@@ -1133,6 +1266,7 @@ static void pumpOutput() {
     case JOB_MEASURE: printed = measureLine(printIdx); break;
     case JOB_TIMING:  printed = timingLine(printIdx);  break;
     case JOB_HELP:    printed = helpLine(printIdx);    break;
+    case JOB_VALUES:  printed = valuesLine(printIdx);  break;
   }
   if (printed) {
     printIdx++;
@@ -1190,13 +1324,15 @@ static void handleCommand(char* cmd) {
     clearFault();
 #endif
   } else if (strcmp(cmd, "h") == 0) {
-    startJob(JOB_HELP);
+    startJob(JOB_VALUES);                                  // every setting with its value
+  } else if (strcmp(cmd, "?") == 0) {
+    startJob(JOB_HELP);                                    // the command list
   } else if (isNumber(cmd)) {
     setTargets(atof(cmd));
   } else {
     char* eq = strchr(cmd, '=');
     if (!eq) {                                            // a name alone: show its value
-      if (!queryVariable(cmd)) Con.println(F("Unknown command, h for help"));
+      if (!queryVariable(cmd)) Con.println(F("Unknown command, ? lists commands, h shows settings"));
       return;
     }
     *eq = '\0';
@@ -1244,6 +1380,10 @@ static void handleCommand(char* cmd) {
     } else if (strcmp(name, "faultMs") == 0) {
       faultMs = constrain((float)atof(val), 0.0f, 500.0f);
       Con.print(F("faultMs = ")); Con.println(faultMs, 0);
+    } else if (strcmp(name, "iBurst") == 0) {
+      iBurst = (uint8_t)constrain((int)atof(val), 1, (int)IBURST_MAX);
+      applyBurstMode();
+      Con.print(F("iBurst = ")); Con.print(iBurst); Con.println(iBurst > 1 ? F(" (burst on)") : F(" (off)"));
     } else if (strcmp(name, "psel") == 0) {
       psel = (uint8_t)constrain((int)atof(val), 0, 2);
       Con.print(F("psel = ")); Con.println(psel);
@@ -1336,6 +1476,7 @@ void setup() {
   delay(2);
 
   for (uint8_t i = 0; i < NUM_MOTORS; i++) motor[i].begin();
+  applyBurstMode();
 
 #if ROLE == ROLE_STANDALONE
   run = (START_RUNNING != 0);

@@ -203,8 +203,8 @@ int main() {
   check(contains("Unknown variable"), "unknown variable reported");
   Serial.out.clear(); send("m\n"); runFor(0.1);
   check(contains("M1 t=") && contains("M2 t="), "m prints both motors");
-  Serial.out.clear(); send("h\n"); runFor(0.2);
-  check(contains("tau=") && contains("psel=0..2"), "h prints the help lines");
+  Serial.out.clear(); send("?\n"); runFor(0.2);
+  check(contains("tau=") && contains("iBurst=") && contains("riSlew=") && contains("psel=0|1|2"), "h prints the help lines");
   send("ramp=100\n");
   check(motor[0].s.rampIncCountsPerSec == 100.0f && motor[1].s.rampDecCountsPerSec == 100.0f, "ramp= sets Inc and Dec counts per second");
   Serial.out.clear(); send("p\n"); runFor(0.5);

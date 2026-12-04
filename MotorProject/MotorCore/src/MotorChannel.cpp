@@ -64,7 +64,7 @@ void MotorChannel::updateCurrent(float ampsRaw, float dtS) {
     return;
   }
   float alpha = dtS / (s.currentTauS + dtS);          // first-order low-pass
-  _amps += (ampsRaw - _amps) * alpha;
+  if (!_burstOn) _amps += (ampsRaw - _amps) * alpha;
   float alphaF = dtS / (s.ampsFastTauS + dtS);
   _ampsFast += (ampsRaw - _ampsFast) * alphaF;
 
@@ -76,6 +76,12 @@ void MotorChannel::updateCurrent(float ampsRaw, float dtS) {
     _overS -= dtS;
     if (_overS < 0.0f) _overS = 0.0f;
   }
+}
+
+void MotorChannel::setBurstAmps(float ampsAvg, float dtS) {
+  if (!_ampsInit) { _amps = ampsAvg; return; }
+  float alpha = dtS / (s.currentTauS + dtS);
+  _amps += (ampsAvg - _amps) * alpha;
 }
 
 void MotorChannel::setTarget(float rpm) {
@@ -105,6 +111,10 @@ void MotorChannel::step(float dtS) {
 
   // 1) ramp the speed command toward the target. Away from zero uses the Inc rate, toward zero the Dec rate;
   //    a reversal goes toward zero at Dec, then away from zero at Inc, within the same step if need be.
+  // The R*I term assumes the motor is being driven. While the command is coming down (slowing, or reversing
+  // through zero) the load may be pushing the motor instead, and the current sensor cannot show the sign,
+  // so the term is released until the command has settled.
+  bool slowing = (fabsf(_target) < fabsf(_rpmCmd)) || (_target * _rpmCmd < 0.0f);
   _rpmCmd = constrain(rampValue(_rpmCmd, _target, s.rpmRampIncPerSec, s.rpmRampDecPerSec, dtS), -s.rpmMax, s.rpmMax);
 
   // 2) model-based speed estimate
@@ -125,7 +135,12 @@ void MotorChannel::step(float dtS) {
     }
   } else {
     if (_cmd == 0) _pid.reset();
-    float ff = (s.V0 * sgnf(_rpmCmd) + s.Ke * _rpmCmd + s.ffRI * s.R * _amps * sgnf(_rpmCmd)) / s.supplyV;   // + the R*I drop from the load
+    {                                                   // release / re-engage the R*I term at riSlewPerSec
+      float want = slowing ? 0.0f : 1.0f;
+      float d = s.riSlewPerSec * dtS;
+      _riGain += constrain(want - _riGain, -d, d);
+    }
+    float ff = (s.V0 * sgnf(_rpmCmd) + s.Ke * _rpmCmd + s.ffRI * s.R * _amps * _riGain * sgnf(_rpmCmd)) / s.supplyV;   // + the R*I drop from the load
     _ffTerm = ff;
     _pidOut = _pid.calc(_rpmCmd - _rpmEst, ff, dtS * 1000.0f);
   }
