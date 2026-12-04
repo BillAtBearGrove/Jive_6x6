@@ -1,4 +1,4 @@
-MotorProject - master/slave + HC-05 joystick drive - 2026-11-29 (baseline 2)
+MotorProject - master/slave + HC-05 joystick drive - 2026-12-03 (baseline 2 + console + fault report + split ramps)
 ===========================================================================
 
 Six-motor drive: three Arduino Mega 2560, each with a Pololu Dual G2 High-Power
@@ -32,12 +32,15 @@ BUILD
                                          <enter> while waiting cancels it; a fault cancels it for good.
          #define START_IN_DRIVE 1        (default) start in joystick drive mode (sel=d). Not used on a slave.
          #define BT_STATE_PIN 22         HC-05 STATE wire (-1 = not wired, no link check)
+         #define CONSOLE_BT 0            1 = second HC-05 on Serial1 is a wireless laptop console (see below)
+         #define CONSOLE_STATE_PIN 23    console HC-05 STATE wire (-1 = not wired, no link check)
   The three ROLE_* numbers above them (0, 1, 2) must not be changed; a mistake stops the build
   with a message. The master and the slaves must always run the same version of the files.
   In MotorChannel.h (every board carries its own copy of these numbers):
          #define MOTOR_PN 1164046        1164046 | 1188843 | 1165865: sets Ke, R, V0 for both motors of
                                          the board (both must be the same type). An unknown number stops the build.
-         rpmMax 100, limitV 12 V, currentLimitA 6 A, tripAmps 25 A, rpmRampPerSec 200 ...
+         Kp 1, Ki 1, Kd 0.5, pidRate 0.0025 per ms, rpmMax 150, limitV 24 V (no cap), currentLimitA 20 A, limitAGain 2.5, iTau 15 ms,
+         tripAmps 35 A, rampInc 300 / rampDec 900 counts/s, rpmRampInc 60 / rpmRampDec 400 rpm/s ...
   Start-up prints the motor model ("motor PN 1164046 Ke=0.116 R=1.13 V0=0.92"): check it after uploading.
 
 WIRING (all Megas are 5 V logic, no level shifting; common GND is required)
@@ -52,6 +55,43 @@ WIRING (all Megas are 5 V logic, no level shifting; common GND is required)
     Mega RX3 (15) <- HC-05 TXD          GND common         VCC from the 5 V supply
     HC-05 STATE pin -> Mega pin 22 (BT_STATE_PIN)
 
+DRIVER FAULT DEBOUNCE
+  The Pololu driver's FLT line is not latched by the driver (it switches its outputs off and recovers by
+  itself); the sketch latches it. faultMs=20 makes the sketch wait until FLT has stayed low for 20 ms
+  before it latches (0 = latch at once, the default; 0..500; a bare faultMs reads it). Test setting for
+  chasing a start-up fault; a real short circuit then gets that much longer before the stop.
+  trip= now accepts up to 100 A. A start-up fault with limitA/trip at their maximums and no OVERCURRENT
+  in the message is the driver's own FLT (short circuit, undervoltage, over-temperature).
+
+OUTPUT RAMP
+  rampInc (away from zero, 300 counts/s) and rampDec (toward zero, 900 counts/s; also the shutdown / fault ramp and the
+  reversal slow-down) limit how fast the driver command moves (400 counts = full supply). ramp=x sets both. Make them clearly
+  faster than the speed ramps need (about Ke * rpm/s / supply * 400), or they become the real acceleration limit.
+  Typed ranges: Kp, Ki, Kd 0..100.
+
+FAULT CAUSE REPORT
+  The FAULT line is printed once per fault (no repeats, no plot lines while faulted); the fault command prints the report again.
+  When a fault latches the board prints three lines (100 ms apart) and then the usual FAULT line:
+    cause: DRIVER FLT M1 low 6 ms       the Pololu FLT line (short circuit / undervoltage / over-temperature)
+    cause: SOFTWARE TRIP ...            the fast current stayed above trip= for tripT
+    If 11.3 19.1 | Iavg 1.2 1.7 | raw pk 24.5 31.0     fast current, slow average, highest single raw reading
+                                        since the run started (amps, M1 M2)
+    cmd 134 131 | lim 1.00 1.00 | Ilim 10.0 10.0        command counts, limiter state, limit in force
+  The command  fault  prints the last report again (also after r). A master prints only its own board's.
+
+WIRELESS CONSOLE (CONSOLE_BT 1; standalone, or master with 1 slave)
+  A second HC-05 on Serial1 lets a laptop send the same commands and see the same replies and plot lines
+  wirelessly. USB keeps working at the same time (uploads, commands, output): both ports accept every
+  command and every reply / plot line goes to both. It is a setting in the same sketch, not other code.
+    Mega TX1 (18) -> 1k -> HC-05 RXD, with 2k from RXD to GND      Mega RX1 (19) <- HC-05 TXD
+    HC-05 STATE pin -> Mega pin 23 (CONSOLE_STATE_PIN)             GND common, VCC 5 V
+  The console HC-05 must run at 115200 baud (the joystick one stays at 9600): set it once with the AT
+  commands (AT+UART=115200,0,0), pair it with the laptop and open its COM port in any serial monitor.
+  Failsafe: if the console's STATE stays low 0.3 s after it had been up, every target goes to 0 and
+  USB prints "CONSOLE LOST" (run stays on; type rpm= again after reconnecting). Not wired (-1) = no check.
+  A master with 2 slaves cannot have it (Serial1 is slave 2's link): the build stops with a message.
+  A slave cannot have it either. Plot lines are long: if the wireless link is slow, turn p off.
+
 HOW THE LINK WORKS
   Every 10 ms the master sends each slave a command packet (speed target and current budget for
   its two motors); each slave answers with a status packet (fast current of both motors and
@@ -65,7 +105,8 @@ HOW THE LINK WORKS
   clear theirs; the fault must be gone, and it says if not).
   Settings (Kp, limitA, trip, rpmRamp ...) belong to the board you type them on: tune a slave's
   motors on that slave's USB port. On a slave, <enter> and rpm are refused (the master decides).
-  rpmRamp is 200 rpm/s on every board (0 to 100 rpm in 0.5 s). A latched driver fault or
+  rpmRampInc (away from zero) and rpmRampDec (toward zero) default to 60 and 400 rpm/s.
+  A reversal slows to 0 at the Dec rate, then speeds up at the Inc rate. rpmRamp=x sets both; a bare rpmRamp shows M1/M2. A latched driver fault or
   overcurrent trip still cuts that board's drivers immediately.
 
 COMMANDS (type a name alone to read it; settings are not saved, defaults return after a reset)
@@ -94,8 +135,8 @@ HC-05 JOYSTICK
     centre = 0/0;  full forward = both +rpmMax;  full back = both -rpmMax;
     full right = left +rpmMax*pctSpin, right -rpmMax*pctSpin;  full left = the opposite.
   Settings:
-      pctSpin   0.5    speed at a full right/left stick, fraction of rpmMax, limited to 0.1..1
-      joyCurve  1.2    radius curve, limited to 1..4 (1 = linear; 2: half radius = 25 % speed; 1.2: 44 %)
+      pctSpin   0.2    speed at a full right/left stick, fraction of rpmMax, limited to 0.1..1
+      joyCurve  1.5    radius curve, limited to 1..4 (1 = linear; 2: half radius = 25 % speed; 1.5: 35 %)
       spinCurve 1.2    forward/back to spin blend, limited to 1..4 (2: a 45 degree push = 25 % of the way to a
                        spin; 1.2: 44 %). With 2 it is steepest near sideways: about 10 rpm per degree at 90
                        degrees with rpmMax 150.
@@ -103,9 +144,10 @@ HC-05 JOYSTICK
   The turn measure |X|/(|X|+|Y|) replaces a true angle (no trig on the AVR); it is exact at 0, 45 and 90 degrees.
   Exponents other than 1, 2, 3 use the slow powf on the Mega; check the t timing with the stick moving.
 
-THE 12 V CAP (limitV 12 on the 24 V supply)
+THE VOLTAGE CAP (limitV, default 24 = no cap)
+  limitV=12 gives the old 12 V cap:
   The command is capped at 200 of 400 counts, so a lightly loaded 1164046 motor tops out near 93 rpm.
-  With rpmMax 100 the last few percent of stick travel do nothing. A larger rpmMax would leave a
+  With rpmMax 150 the top third of the stick travel does nothing (about 93 rpm is the most). A larger rpmMax would leave a
   big dead zone at the end of the stick travel. limitV=24 (typed) or the default lifts the cap.
 
 CURRENT BUDGET
@@ -117,7 +159,7 @@ CURRENT BUDGET
   supply and fuse for that surge (a slow-blow fuse tolerates it), not only for totalA.
 
 TESTS (sh run_tests.sh, g++ only; takes several minutes)
-  link_test, core_test, standalone_drive_test, one_slave_test, autostart_test, system_test, defaults_test.
+  link_test, core_test, standalone_drive_test, one_slave_test, autostart_test, system_test, console_test, defaults_test.
   All pass at this baseline. The earlier tests are built from a throw-away copy with limitV 24, limitA 15 and
   rpmMax 150 restored (their full-speed cases need them); defaults_test is built from the sketch as shipped.
   The simulated motor is the 1164046 model only. The sketch has NOT been compiled for the Mega here

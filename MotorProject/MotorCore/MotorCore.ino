@@ -29,7 +29,8 @@
 //   Kp= Ki= Kd= iForget= pidRate=          PID settings (per ms, as in your PID class)
 //   Ke= R= Vo=                             motor model
 //   tau=           slow current filter (rpm estimate only), seconds
-//   ramp=          output ramp, counts per second (normal running AND shutdown)
+//   rampInc= rampDec=  output ramp away from / toward zero, counts per second (ramp= sets both; Dec is also the
+//                  shutdown and fault ramp)
 //   rpmRampInc= rpmRampDec=  speed-command ramp away from / toward zero, rpm per second (rpmRamp= sets both)
 //   limitA=        current limit per motor, amps (use a low value for torque-limited tests)
 //   limitAGain= iTau=  limiter gain, and the fast current filter time constant (seconds)
@@ -255,7 +256,7 @@ static void clearFault() {
 // ------------------------------------------------------------------ tasks
 // Fast task: nothing here may print or wait.
 // The driver's FLT line is not latched by the driver itself (it switches its outputs off and recovers).
-// faultMs = 0: a fault is latched at once (the default). faultMs > 0: FLT must stay low that long
+// faultMs = 0: a fault is latched at once (default 20). faultMs > 0: FLT must stay low that long
 // (milliseconds, in 2 ms steps) before the sketch latches it, so a brief dip is ridden through.
 float   faultMs = 20.0f;
 
@@ -446,7 +447,7 @@ float    joyStaleS = 0.0f;                   // joyStale=: seconds with no messa
 float    joyLastL = 0.0f, joyLastR = 0.0f;   // last left / right output sent (legacy mode: both = the one speed)
 bool     joyForce = true;                    // apply the next message even if unchanged
 float    driveS = 0.0f;                      // spin share of the last drive calculation (for the 'drive' query)
-float    pctSpin   = 0.2f;                   // speed at a full-right / full-left stick, as a fraction of rpmMax (0.1..1)
+float    pctSpin   = 0.3f;                   // speed at a full-right / full-left stick, as a fraction of rpmMax (0.1..1)
 float    joyCurve  = 1.5f;                   // stick radius -> speed: speed = radius^joyCurve (1 = linear)
 float    spinCurve = 1.2f;                   // forward/back -> spin blend: spin share = turn^spinCurve (1 = linear)
 float    joyDead   = 5.0f;                   // dead band around the centre, percent of the radius
@@ -794,16 +795,17 @@ struct Var {
 };
 
 const Var VARS[] = {
-  {"Kp",      &MotorSettings::Kp,               0.0f,     10.0f},
-  {"Ki",      &MotorSettings::Ki,               0.0f,     1.0f},
-  {"Kd",      &MotorSettings::Kd,               0.0f,     1.0f},
+  {"Kp",      &MotorSettings::Kp,               0.0f,     100.0f},
+  {"Ki",      &MotorSettings::Ki,               0.0f,     100.0f},
+  {"Kd",      &MotorSettings::Kd,               0.0f,     100.0f},
   {"iForget", &MotorSettings::iForget,          0.0f,     1.0f},
   {"pidRate", &MotorSettings::pidRateLim,       0.00001f, 10.0f},
   {"Ke",      &MotorSettings::Ke,               0.01f,    1.0f},
   {"R",       &MotorSettings::R,                0.01f,    20.0f},
   {"Vo",      &MotorSettings::V0,               0.0f,     3.0f},
   {"tau",     &MotorSettings::currentTauS,      0.001f,   60.0f},
-  {"ramp",    &MotorSettings::rampCountsPerSec, 1.0f,     4000.0f},
+  {"rampInc", &MotorSettings::rampIncCountsPerSec, 1.0f,  4000.0f},     // away from zero
+  {"rampDec", &MotorSettings::rampDecCountsPerSec, 1.0f,  4000.0f},     // toward zero
   {"rpmRampInc", &MotorSettings::rpmRampIncPerSec, 1.0f,   100000.0f},   // away from zero
   {"rpmRampDec", &MotorSettings::rpmRampDecPerSec, 1.0f,   100000.0f},   // toward zero
   {"limitA",      &MotorSettings::currentLimitA, 0.1f,     40.0f},     // amps (also the test torque limit)
@@ -864,6 +866,11 @@ static bool queryVariable(const char* name) {
   if (strcmp(name, "rpmRamp") == 0) {                    // one line: M1 and M2, Inc then Dec
     Con.print(F("rpmRamp inc ")); Con.print(motor[0].s.rpmRampIncPerSec, 0); Con.print(F("/")); Con.print(motor[1].s.rpmRampIncPerSec, 0);
     Con.print(F(" dec ")); Con.print(motor[0].s.rpmRampDecPerSec, 0); Con.print(F("/")); Con.println(motor[1].s.rpmRampDecPerSec, 0);
+    return true;
+  }
+  if (strcmp(name, "ramp") == 0) {                    // one line: M1 and M2, Inc then Dec
+    Con.print(F("ramp inc ")); Con.print(motor[0].s.rampIncCountsPerSec, 0); Con.print(F("/")); Con.print(motor[1].s.rampIncCountsPerSec, 0);
+    Con.print(F(" dec ")); Con.print(motor[0].s.rampDecCountsPerSec, 0); Con.print(F("/")); Con.println(motor[1].s.rampDecCountsPerSec, 0);
     return true;
   }
   if (strcmp(name, "fault") == 0) {
@@ -950,6 +957,16 @@ static void setVariable(const char* name, float v) {
       if (sel & (1 << i)) { motor[i].s.rpmRampIncPerSec = val; motor[i].s.rpmRampDecPerSec = val; motor[i].applySettings(); }
     }
     Con.print(F("rpmRamp (inc+dec) = ")); Con.print(val, 1);
+    Con.print(F(" on motor ")); printSel(); Con.println();
+    return;
+  }
+  if (strcmp(name, "ramp") == 0) {                    // both directions at once, one reply line
+    if ((sel & ((1 << NUM_MOTORS) - 1)) == 0) { Con.println(F("settings: type them on that board's USB")); return; }
+    float val = constrain(v, 1.0f, 100000.0f);
+    for (uint8_t i = 0; i < NUM_MOTORS; i++) {
+      if (sel & (1 << i)) { motor[i].s.rampIncCountsPerSec = val; motor[i].s.rampDecCountsPerSec = val; motor[i].applySettings(); }
+    }
+    Con.print(F("ramp (inc+dec) = ")); Con.print(val, 1);
     Con.print(F(" on motor ")); printSel(); Con.println();
     return;
   }
@@ -1040,7 +1057,7 @@ static bool helpLine(uint8_t i) {
   switch (i) {
     case 0: Con.println(F("<enter> run/stop | sel=1|2|b | 75 or rpm=75")); return true;
     case 1: Con.println(F("Kp= Ki= Kd= iForget= pidRate= | Ke= R= Vo=")); return true;
-    case 2: Con.println(F("tau= ramp= rpmRampInc= rpmRampDec= (per second)")); return true;
+    case 2: Con.println(F("tau= rampInc/Dec= rpmRampInc/Dec= (per s)")); return true;
     case 3: Con.println(F("limitA= limitAGain= iTau= (amps)  limitV= (volts)")); return true;
     case 4: Con.println(F("trip= tripT= faultMs= (A, s, ms; ms 0 = off)")); return true;
     case 5: Con.println(F("m measure | p plot | t timing (us) | r clear fault")); return true;

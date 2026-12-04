@@ -3,6 +3,30 @@
 static inline float sgnf(float x) { return (x > 0.0f) - (x < 0.0f); }   // -1, 0 or +1
 static inline int roundToInt(float x) { return (int)(x >= 0.0f ? x + 0.5f : x - 0.5f); }
 
+// Moves c toward t: away from zero at incR, toward zero at decR (units per second). Passing through zero
+// uses the Dec rate up to zero and the Inc rate for the rest of the step.
+static float rampValue(float c, float t, float incR, float decR, float dtS) {
+  if (c > 0.0f && t < c) {                       // coming down from the positive side
+    float stop = (t > 0.0f) ? t : 0.0f;
+    float room = c - stop;
+    float can  = decR * dtS;
+    if (can <= room) return c - can;
+    if (t < 0.0f) return -fminf(-t, incR * (dtS - room / decR));
+    return stop;
+  }
+  if (c < 0.0f && t > c) {                       // coming up from the negative side
+    float stop = (t < 0.0f) ? t : 0.0f;
+    float room = stop - c;
+    float can  = decR * dtS;
+    if (can <= room) return c + can;
+    if (t > 0.0f) return fminf(t, incR * (dtS - room / decR));
+    return stop;
+  }
+  if (t > c) return fminf(c + incR * dtS, t);    // c >= 0: away from zero
+  if (t < c) return fmaxf(c - incR * dtS, t);    // c <= 0: away from zero
+  return c;
+}
+
 void MotorChannel::applySettings() {
   _pid.setLimits(-1.0f, 1.0f);
   _pid.setConstants(s.Kp, s.Ki, s.Kd, s.iForget);
@@ -81,43 +105,7 @@ void MotorChannel::step(float dtS) {
 
   // 1) ramp the speed command toward the target. Away from zero uses the Inc rate, toward zero the Dec rate;
   //    a reversal goes toward zero at Dec, then away from zero at Inc, within the same step if need be.
-  {
-    const float incR = s.rpmRampIncPerSec, decR = s.rpmRampDecPerSec;
-    float c = _rpmCmd;
-    const float t = _target;
-    if (c > 0.0f && t < c) {                       // coming down from the positive side
-      float stop = (t > 0.0f) ? t : 0.0f;          // where the Dec part ends
-      float room = c - stop;
-      float can  = decR * dtS;
-      if (can <= room) {
-        c -= can;
-      } else {
-        c = stop;
-        if (t < 0.0f) {                            // crossed zero: the rest of this step is away from zero
-          float left = dtS - room / decR;
-          c = -fminf(-t, incR * left);
-        }
-      }
-    } else if (c < 0.0f && t > c) {                // coming up from the negative side
-      float stop = (t < 0.0f) ? t : 0.0f;
-      float room = stop - c;
-      float can  = decR * dtS;
-      if (can <= room) {
-        c += can;
-      } else {
-        c = stop;
-        if (t > 0.0f) {
-          float left = dtS - room / decR;
-          c = fminf(t, incR * left);
-        }
-      }
-    } else if (t > c) {                            // c >= 0: away from zero
-      c = fminf(c + incR * dtS, t);
-    } else if (t < c) {                            // c <= 0: away from zero
-      c = fmaxf(c - incR * dtS, t);
-    }
-    _rpmCmd = constrain(c, -s.rpmMax, s.rpmMax);
-  }
+  _rpmCmd = constrain(rampValue(_rpmCmd, _target, s.rpmRampIncPerSec, s.rpmRampDecPerSec, dtS), -s.rpmMax, s.rpmMax);
 
   // 2) model-based speed estimate
   _rpmEst = estimateRpm();
@@ -142,14 +130,11 @@ void MotorChannel::step(float dtS) {
 
   // 4) output ramp with zero-crossing protection. Shutdown and direction
   //    changes ramp to zero at the same rate as normal operation.
-  float stepCounts = s.rampCountsPerSec * dtS;
   if (_rpmCmd == 0.0f || _rpmCmd * (float)_cmd < 0.0f) {
-    if      (_cmdF >  stepCounts) _cmdF -= stepCounts;
-    else if (_cmdF < -stepCounts) _cmdF += stepCounts;
-    else                          _cmdF  = 0.0f;
+    _cmdF = rampValue(_cmdF, 0.0f, 0.0f, s.rampDecCountsPerSec, dtS);        // down to zero at the Dec rate
   } else {
     float target = (float)s.maxOut * _pidOut;
-    _cmdF = constrain(target, _cmdF - stepCounts, _cmdF + stepCounts);
+    _cmdF = rampValue(_cmdF, target, s.rampIncCountsPerSec, s.rampDecCountsPerSec, dtS);
     _cmdF = constrain(_cmdF, -(float)s.maxOut, (float)s.maxOut);
   }
   // The caps act at once, not at the ramp rate: a stall cannot wait for a slow ramp-down.

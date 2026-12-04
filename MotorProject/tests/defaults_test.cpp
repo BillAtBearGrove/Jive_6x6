@@ -1,4 +1,4 @@
-// Host test with the user's REAL defaults: rpmMax 100, limitV 12 V, limitA 6 A, pctSpin 0.5, joyCurve/spinCurve 1.2,
+// Host test with the user's REAL defaults: rpmMax 100, limitV 12 V, limitA 6 A, pctSpin 0.2, joyCurve 1.5, spinCurve 1.2,
 // standalone, drive mode, run on at power-up. Checks what the 12 V cap does to the joystick range.
 #include <stdarg.h>
 #include <string>
@@ -32,34 +32,41 @@ int main() {
   runFor(0.5);
   printf("== the real defaults ==\n");
   Serial.out.clear(); send("limitV\n"); send("limitA\n"); send("pctSpin\n");
-  check(has("limitV: M1=12.0") && has("limitA: M1=6.0") && has("pctSpin = 0.50"), "limitV 12 V, limitA 6 A, pctSpin 0.5");
+  check(has("limitV: M1=24.0") && has("limitA: M1=20.0") && has("pctSpin = 0.20"), "limitV 24 V (no cap), limitA 20 A, pctSpin 0.2");
   check(run && driveMode, "run on and drive mode at power-up");
   send("joyDead=5\n");
 
-  printf("\n== what the 12 V cap leaves of the stick range ==\n");
+  printf("\n== full stick with the shipped defaults (no voltage cap) ==\n");
   hold("JOYSTICK:0,100\n", 12.0);
   double top = spd(0);
-  check(top > 80 && top < 100 && spd(1) > 80 && spd(1) < 100, "full forward asks 100 rpm (rpmMax) but 12 V only reaches %.0f / %.0f rpm (the cap)", spd(0), spd(1));
-  check(motor[0].cmd() <= 200 && motor[0].cmd() >= 190, "command sits at the cap: %d of 400 counts", motor[0].cmd());
-  check(!faultLatched && run, "no fault, run stays 1 while the target is out of reach");
+  check(fabs(top - motor[0].s.rpmMax) < 6 && fabs(spd(1) - motor[0].s.rpmMax) < 6, "full forward reaches rpmMax: %.0f / %.0f rpm", spd(0), spd(1));
+  check(motor[0].cmd() < 400, "command below full scale: %d of 400 counts", motor[0].cmd());
+  check(!faultLatched && run, "no fault, run stays 1");
   joy("JOYSTICK:0,0\n", 0.05);
   runFor(4.0);
-  check(fabs(spd(0)) < 3 && fabs(spd(1)) < 3, "stick released after saturating: stopped within 4 s (%.1f rpm), no wind-up run-on", spd(0));
+  check(fabs(spd(0)) < 3 && fabs(spd(1)) < 3, "stick released at full speed: stopped within 4 s (%.1f rpm), no wind-up run-on", spd(0));
   hold("JOYSTICK:0,-100\n", 12.0);
-  check(spd(0) < -80 && spd(0) > -100, "full backward: %.0f rpm (same cap)", spd(0));
+  check(fabs(spd(0) + motor[0].s.rpmMax) < 6, "full backward: %.0f rpm", spd(0));
   joy("JOYSTICK:0,0\n", 0.05); runFor(4.0);
+
+  printf("\n== typing limitV=12 brings the 12 V cap back ==\n");
+  send("limitV=12\n");
+  hold("JOYSTICK:0,100\n", 12.0);
+  check(spd(0) > 80 && spd(0) < 100, "limitV=12: full forward only reaches %.0f rpm (the cap)", spd(0));
+  hold("JOYSTICK:0,0\n", 4.0);
 
   printf("\n== what still reaches its target ==\n");
   hold("JOYSTICK:0,50\n", 10.0);
-  check(fabs(spd(0) - 43.5) < 4 && fabs(spd(1) - 43.5) < 4, "half stick forward: %.0f / %.0f rpm (target 43.5)", spd(0), spd(1));
+  double rm = motor[0].s.rpmMax, half = rm * pow(0.5, 1.5), spin = rm * 0.2;
+  check(fabs(spd(0) - half) < 5 && fabs(spd(1) - half) < 5, "half stick forward: %.0f / %.0f rpm (target %.1f)", spd(0), spd(1), half);
   hold("JOYSTICK:100,0\n", 10.0);
-  check(fabs(spd(0) - 50) < 4 && fabs(spd(1) + 50) < 4, "full right spin: %.0f / %.0f rpm (target +50 / -50)", spd(0), spd(1));
+  check(fabs(spd(0) - spin) < 5 && fabs(spd(1) + spin) < 5, "full right spin: %.0f / %.0f rpm (target +-%.0f)", spd(0), spd(1), spin);
   hold("JOYSTICK:0,0\n", 4.0);
 
   printf("\n== typing a higher cap and limit still works ==\n");
   send("limitV=24\n"); send("limitA=15\n");
   hold("JOYSTICK:0,100\n", 12.0);
-  check(fabs(spd(0) - 100) < 5, "limitV=24: full forward reaches %.0f rpm (rpmMax 100)", spd(0));
+  check(fabs(spd(0) - rm) < 6, "limitV=24: full forward reaches %.0f rpm (rpmMax %.0f)", spd(0), rm);
   hold("JOYSTICK:0,0\n", 4.0);
   check(Serial.blockEvents == 0, "no print blocked (%ld events)", Serial.blockEvents);
 

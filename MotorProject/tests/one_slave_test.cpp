@@ -192,7 +192,7 @@ int main() {
   fourAt("stick centred", 0.0, 3.0);
 
   printf("\n== sel=d : joystick drive mode (left / right) ==\n");
-  check(M::motor[0].s.rpmRampPerSec == 200.0f, "rpmRamp default is 200 rpm/s");
+  check(M::motor[0].s.rpmRampIncPerSec == 200.0f && M::motor[0].s.rpmRampDecPerSec == 200.0f, "rpmRamp Inc and Dec default to 200 rpm/s");
   g_btState = 1; sendM("joy=1\n"); sendM("joyStale=0\n");
   M::Serial.out.clear(); sendM("sel=d\n");
   check(M::driveMode && has(M::Serial, "motor selection = d (drive"), "sel=d switches to drive mode");
@@ -204,9 +204,9 @@ int main() {
   };
   sendM("joyDead=0\n");
   M::Serial.out.clear(); sendM("pctSpin\n");
-  check(has(M::Serial, "pctSpin = 0.50"), "pctSpin default is 0.5");
+  check(has(M::Serial, "pctSpin = 0.20"), "pctSpin default is 0.2");
   M::Serial.out.clear(); sendM("joyCurve\n"); sendM("spinCurve\n");
-  check(has(M::Serial, "joyCurve = 1.20") && has(M::Serial, "spinCurve = 1.20"), "joyCurve and spinCurve default to 1.2");
+  check(has(M::Serial, "joyCurve = 1.50") && has(M::Serial, "spinCurve = 1.20"), "joyCurve defaults to 1.5, spinCurve to 1.2");
   sendM("pctSpin=0.75\n"); sendM("joyCurve=2\n"); sendM("spinCurve=2\n");     // the cases below use 0.75 / 2 / 2
   LR("0) centre (0,0)",             "JOYSTICK:0,0\n",      0, 0);
   LR("1) full forward (0,100)",     "JOYSTICK:0,100\n",  150, 150);

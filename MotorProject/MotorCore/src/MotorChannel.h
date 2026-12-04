@@ -40,24 +40,25 @@ struct MotorSettings {
 
   // ---- PID (same meaning as in your PID class: Ki, Kd, iForget and the
   //      rate limit are per millisecond) ----
-  float Kp = 10.0f;
-  float Ki = 10.0f;
-  float Kd = 5.0f;
-  float iForget = 0.005f;
-  float pidRateLim = 0.001f;  // PID output change per ms (output range is -1..1)
+  float Kp = 0.0030f;
+  float Ki = 0.0030f;
+  float Kd = 0.0020f;
+  float iForget = 0.00f;
+  float pidRateLim = 0.0015f;  // PID output change per ms (output range is -1..1)
 
   // ---- limits ----
   float rpmMax  = 150.0f;
   float supplyV = 24.0f;
   int   maxOut  = 400;        // driver command range is -maxOut..maxOut (full scale, leave it)
-  float limitV  = 12.0f;      // output voltage cap, volts. At or above supplyV = no cap.
+  float limitV  = 24.0f;      // output voltage cap, volts. At or above supplyV = no cap.
                               // A cap of V volts limits the command to V / supplyV of full scale.
 
   // ---- time-based settings ----
-  float rampCountsPerSec = 312.5f;   // output ramp, normal running AND shutdown
-                                     // (your 0.25 counts per 0.8 ms step)
-  float rpmRampIncPerSec = 200.0f;   // speed-command ramp AWAY from zero, rpm per second (200 = 0 to 150 rpm in 0.75 s)
-  float rpmRampDecPerSec = 200.0f;   // speed-command ramp TOWARD zero, rpm per second (a reversal slows at this
+  float rampIncCountsPerSec = 300.0f;  // output ramp AWAY from zero, counts per second (400 counts = full supply)
+  float rampDecCountsPerSec = 900.0f;  // output ramp TOWARD zero, counts per second; also the shutdown and fault
+                                       // ramp, and the reversal slow-down to zero
+  float rpmRampIncPerSec = 40.0f;    // speed-command ramp AWAY from zero, rpm per second (60 = 0 to 150 rpm in 2.5 s)
+  float rpmRampDecPerSec = 140.0f;   // speed-command ramp TOWARD zero, rpm per second (a reversal slows at this
                                      // rate to 0, then speeds up at the Inc rate)
   float currentTauS      = 1.6f;     // current filter time constant (your filt=0.0005 at 0.8 ms)
                                      // used only by the rpm estimate; lower it if you want a faster estimate
@@ -66,12 +67,12 @@ struct MotorSettings {
   // The limiter lowers the allowed output while the fast current is above the limit
   // and lets it back up when it is below. Torque follows current, so this is also
   // the torque limit for testing. The master can only lower it (setBudgetLimit).
-  float currentLimitA = 6.0f;        // amps per motor
-  float limGain       = 0.5f;        // output fraction per second, per amp over the limit
-  float ampsFastTauS  = 0.03f;       // fast current filter used by the limiter and the trip
+  float currentLimitA = 20.0f;       // amps per motor
+  float limGain       = 2.5f;        // output fraction per second, per amp over the limit
+  float ampsFastTauS  = 0.015f;       // fast current filter used by the limiter and the trip
 
   // ---- overcurrent trip (separate from the limiter; checked in the fast task) ----
-  float tripAmps  = 25.0f;           // trip when the fast current is above this ...
+  float tripAmps  = 35.0f;           // trip when the fast current is above this ...
   float tripTimeS = 0.25f;           // ... for this long (leaky timer)
 };
 

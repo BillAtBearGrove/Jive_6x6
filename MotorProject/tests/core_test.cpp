@@ -168,6 +168,7 @@ int main() {
   send("\n");
   runFor(3.0);
   check(motor[0].cmd() != 0 && g_driversEnabled, "running again before the fault");
+  send("faultMs=0\n");                      // the sketch default is 20 ms; this test times an immediate latch
   unsigned long t0 = g_us;
   g_plant[0].fault = true;
   while (!faultLatched && (g_us - t0) < 20000UL) { loop(); g_us += 4; trackCmd(); }
@@ -196,8 +197,8 @@ int main() {
   runFor(2.0);
   send("sel=2\n"); send("Kp=0.25\n");
   check(fabs(motor[1].s.Kp - 0.25f) < 1e-6 && fabs(motor[0].s.Kp - 0.1f) < 1e-6, "Kp=0.25 with sel=2 changes only M2");
-  send("sel=b\n"); send("Kd=5\n");
-  check(motor[0].s.Kd == 1.0f && motor[1].s.Kd == 1.0f, "Kd=5 limited to 1 on both");
+  send("sel=b\n"); send("Kd=500\n");
+  check(motor[0].s.Kd == 100.0f && motor[1].s.Kd == 100.0f, "Kd=500 limited to 100 on both");
   Serial.out.clear(); send("foo=1\n");
   check(contains("Unknown variable"), "unknown variable reported");
   Serial.out.clear(); send("m\n"); runFor(0.1);
@@ -205,13 +206,13 @@ int main() {
   Serial.out.clear(); send("h\n"); runFor(0.2);
   check(contains("tau=") && contains("r clear fault"), "h prints the help lines");
   send("ramp=100\n");
-  check(motor[0].s.rampCountsPerSec == 100.0f && motor[1].s.rampCountsPerSec == 100.0f, "ramp= sets counts per second");
+  check(motor[0].s.rampIncCountsPerSec == 100.0f && motor[1].s.rampDecCountsPerSec == 100.0f, "ramp= sets Inc and Dec counts per second");
   Serial.out.clear(); send("p\n"); runFor(0.5);
   size_t plots = 0; for (size_t pos = 0; (pos = Serial.out.find("I1:", pos)) != std::string::npos; pos++) plots++;
   check(plotOn && plots >= 4 && plots <= 6, "plot prints every 100 ms (%zu lines in 0.55 s)", plots);
   send("p\n");
   // stress: plotting on while m, t and h print one after another
-  Serial.out.clear();
+  runFor(0.2); Serial.out.clear();                   // let a plot line still in flight finish first
   send("p\n"); send("m\n"); send("t\n"); send("h\n"); runFor(1.5); send("p\n"); runFor(0.15);
   check(printJob == JOB_NONE && !plotOn, "queued m, t, h all finished with plotting on");
   {
@@ -296,6 +297,7 @@ int main() {
 
     // (f) trip is independent: with the limit above the trip level, a stall trips
     send("limitA=40\n"); send("trip=25\n"); send("tripT=0.25\n");
+    Serial.out.clear();                              // the FAULT line is printed once, so keep everything from the stall on
     g_plant[0].locked = true;
     unsigned long t0 = g_us; int guard = 0;
     while (!faultLatched && guard++ < 300) runFor(0.01);
@@ -303,7 +305,7 @@ int main() {
     check(faultLatched && faultOC && faultM1 && !faultM2, "overcurrent trip latched, M1 only");
     check(tripS > 0.25 && tripS < 0.7, "trip came after the 0.25 s timer, %.2f s after the stall", tripS);
     check(!g_driversEnabled && motor[0].cmd() == 0 && motor[1].cmd() == 0, "drivers disabled and both motors stopped");
-    Serial.out.clear(); runFor(0.3);
+    runFor(0.3);
     check(contains("FAULT OVERCURRENT M1"), "fault message says OVERCURRENT M1");
     send("\n"); check(!run, "<enter> refused while latched");
     send("r\n"); check(faultLatched == false && g_driversEnabled, "r clears the trip and re-enables the drivers");
@@ -381,8 +383,8 @@ int main() {
     check(contains("Kp: M1=0.20000 M2=0.35000"), "Kp alone shows both motors");
     Serial.out.clear(); send("limitA\n");
     check(contains("limitA: M1=15.00000 M2=12.00000"), "limit alone shows both motors");
-    Serial.out.clear(); send("rpmRamp\n");
-    check(contains("rpmRamp: M1=6250.00000 M2=6250.00000"), "rpmRamp (longest line) shows both motors");
+    Serial.out.clear(); send("rpmRampInc\n");
+    check(contains("rpmRampInc: M1=6250.00000 M2=6250.00000"), "rpmRampInc (longest line) shows both motors");
     Serial.out.clear(); send("rpm\n");
     check(contains("rpm target: M1=60.0 M2=60.0"), "rpm alone shows the targets");
     Serial.out.clear(); send("sel\n");

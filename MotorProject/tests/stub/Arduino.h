@@ -16,7 +16,8 @@
 #define INPUT 0
 static int g_btState __attribute__((unused)) = 1;      // level the HC-05 STATE pin reads
 inline void pinMode(int, int) {}
-inline int digitalRead(int) { return g_btState; }
+static int g_conState __attribute__((unused)) = 1;    // console HC-05 STATE (pin 23)
+inline int digitalRead(int p) { return p == 23 ? g_conState : g_btState; }
 #define constrain(amt,low,high) ((amt)<(low)?(low):((amt)>(high)?(high):(amt)))
 #define max(a,b) ((a)>(b)?(a):(b))
 #define min(a,b) ((a)<(b)?(a):(b))
