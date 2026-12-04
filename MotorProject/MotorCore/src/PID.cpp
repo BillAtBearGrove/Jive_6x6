@@ -27,9 +27,10 @@ float PID::calc(float error, float FFterm, float dT) {
     float thisMin = constrain(Out_prev - rateLimInc*dT, Out_min, Out_max);
     float FPDterm = constrain(FFterm + Pterm + Dterm, thisMin, thisMax); // FeedForwardterm + Pterm + Dterm (limited to overall Min/Max and rate limited from previous OUT value)
 
-    float Iterm = constrain((Ki * error * dT) + ( (1-(iForget*dT) ) * Iterm_prev ) , thisMin - FPDterm, thisMax - FPDterm); // staturate the Iterm term at man/max minus the other terms to avoid over-saturation of Iterm (aka Iterm or Ki "windup")
+    float Iterm = constrain((Ki * error * dT) + ( max(0.0f, 1.0f-(iForget*dT) ) * Iterm_prev ) , thisMin - FPDterm, thisMax - FPDterm); // staturate the Iterm term at man/max minus the other terms to avoid over-saturation of Iterm (aka Iterm or Ki "windup")
     float OUT =  FPDterm + Iterm;
 
+    lastPterm = Pterm; lastIterm = Iterm; lastDterm = Dterm;
     errorPrev = error;
     Iterm_prev = Iterm;
     Out_prev = OUT;
@@ -65,6 +66,7 @@ void PID::reset(float resetValue) {
     Iterm_prev = 0;
     errorPrev = resetValue;
     Out_prev = 0;
+    lastPterm = lastIterm = lastDterm = 0;
     previousTime = millis();
     return;
 }

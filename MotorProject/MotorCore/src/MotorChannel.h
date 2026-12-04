@@ -37,12 +37,13 @@ struct MotorSettings {
   float Ke = MOTOR_KE;        // volts per rpm
   float R  = MOTOR_R;         // ohms
   float V0 = MOTOR_V0;        // volts
+  float ffRI = 0.3f;                 // fraction of R*I (filtered current) added to the feedforward: 1 = full, 0 = off
 
   // ---- PID (same meaning as in your PID class: Ki, Kd, iForget and the
   //      rate limit are per millisecond) ----
-  float Kp = 0.0030f;
-  float Ki = 0.0030f;
-  float Kd = 0.0020f;
+  float Kp = 0.000f;
+  float Ki = 0.000f;
+  float Kd = 0.000f;
   float iForget = 0.00f;
   float pidRateLim = 0.0015f;  // PID output change per ms (output range is -1..1)
 
@@ -60,7 +61,7 @@ struct MotorSettings {
   float rpmRampIncPerSec = 40.0f;    // speed-command ramp AWAY from zero, rpm per second (60 = 0 to 150 rpm in 2.5 s)
   float rpmRampDecPerSec = 140.0f;   // speed-command ramp TOWARD zero, rpm per second (a reversal slows at this
                                      // rate to 0, then speeds up at the Inc rate)
-  float currentTauS      = 1.6f;     // current filter time constant (your filt=0.0005 at 0.8 ms)
+  float currentTauS      = 0.2f;     // current filter time constant (your filt=0.0005 at 0.8 ms)
                                      // used only by the rpm estimate; lower it if you want a faster estimate
 
   // ---- current limit (the limiter) ----
@@ -109,6 +110,10 @@ public:
   float rpmEst() const { return _rpmEst; }   // model-based speed estimate
   float amps()   const { return _amps; }     // filtered current
   float pidOut() const { return _pidOut; }
+  float pidP() const { return _pid.lastP(); }   // PID terms and feedforward, fraction of full scale (for plotting)
+  float pidI() const { return _pid.lastI(); }
+  float pidD() const { return _pid.lastD(); }
+  float ffTerm() const { return _ffTerm; }
   int   cmd()    const { return _cmd; }      // value to send to the driver
 
 private:
@@ -126,6 +131,7 @@ private:
   float _overS = 0.0f;
   bool  _tripped = false;
   float _pidOut = 0.0f;
+  float _ffTerm = 0.0f;
   float _cmdF = 0.0f;        // command before rounding (keeps the ramp fractions)
   int   _cmd = 0;
 };

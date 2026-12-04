@@ -204,7 +204,7 @@ int main() {
   };
   sendM("joyDead=0\n");
   M::Serial.out.clear(); sendM("pctSpin\n");
-  check(has(M::Serial, "pctSpin = 0.20"), "pctSpin default is 0.2");
+  check(has(M::Serial, "pctSpin = 0.30"), "pctSpin default is 0.3");
   M::Serial.out.clear(); sendM("joyCurve\n"); sendM("spinCurve\n");
   check(has(M::Serial, "joyCurve = 1.50") && has(M::Serial, "spinCurve = 1.20"), "joyCurve defaults to 1.5, spinCurve to 1.2");
   sendM("pctSpin=0.75\n"); sendM("joyCurve=2\n"); sendM("spinCurve=2\n");     // the cases below use 0.75 / 2 / 2

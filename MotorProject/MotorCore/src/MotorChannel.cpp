@@ -118,13 +118,15 @@ void MotorChannel::step(float dtS) {
   if (_rpmCmd == 0.0f) {
     _pid.reset();
     _pidOut = 0.0f;
+    _ffTerm = 0.0f;
     if (_cmd == 0) {
       _cmdF = 0.0f;
       return;
     }
   } else {
     if (_cmd == 0) _pid.reset();
-    float ff = (s.V0 * sgnf(_rpmCmd) + s.Ke * _rpmCmd) / s.supplyV;
+    float ff = (s.V0 * sgnf(_rpmCmd) + s.Ke * _rpmCmd + s.ffRI * s.R * _amps * sgnf(_rpmCmd)) / s.supplyV;   // + the R*I drop from the load
+    _ffTerm = ff;
     _pidOut = _pid.calc(_rpmCmd - _rpmEst, ff, dtS * 1000.0f);
   }
 

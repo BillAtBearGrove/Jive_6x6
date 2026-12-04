@@ -38,14 +38,14 @@ int main() {
   Serial.out.clear(); send("drive\n");
   check(has("drive on L=0.0 R=0.0"), "drive query works");
   Serial.out.clear(); send("pctSpin\n"); send("joyCurve\n"); send("spinCurve\n"); send("joyDead\n");
-  check(has("pctSpin = 0.20") && has("joyCurve = 1.50") && has("spinCurve = 1.20") && has("joyDead = 5.00"), "defaults: pctSpin 0.2, joyCurve 1.5, spinCurve 1.2, dead band 5 percent");
+  check(has("pctSpin = 0.30") && has("joyCurve = 1.50") && has("spinCurve = 1.20") && has("joyDead = 5.00"), "defaults: pctSpin 0.3, joyCurve 1.5, spinCurve 1.2, dead band 5 percent");
   send("joyDead=0\n");
   joy("JOYSTICK:0,50\n", 0.05);
   check(fabs(rpmTarget[0] - 53.03) < 0.2 && fabs(rpmTarget[1] - 53.03) < 0.2, "default curves: half radius forward = %.1f rpm (53.0: 0.5^1.5 of 150)", rpmTarget[0]);
   joy("JOYSTICK:100,0\n", 0.05);
-  check(fabs(rpmTarget[0] - 30.0) < 0.2 && fabs(rpmTarget[1] + 30.0) < 0.2, "default pctSpin: full right = %.1f / %.1f rpm (30 = 0.2 of 150)", rpmTarget[0], rpmTarget[1]);
+  check(fabs(rpmTarget[0] - 45.0) < 0.2 && fabs(rpmTarget[1] + 45.0) < 0.2, "default pctSpin: full right = %.1f / %.1f rpm (45 = 0.3 of 150)", rpmTarget[0], rpmTarget[1]);
   joy("JOYSTICK:50,50\n", 0.05);
-  check(fabs(rpmTarget[0] - 58.1) < 0.3 && fabs(rpmTarget[1] - 42.6) < 0.3, "default curves: stick (50,50), radius 0.71 = %.1f / %.1f rpm (58.1 / 42.6)", rpmTarget[0], rpmTarget[1]);
+  check(fabs(rpmTarget[0] - 62.0) < 0.3 && fabs(rpmTarget[1] - 38.7) < 0.3, "default curves: stick (50,50), radius 0.71 = %.1f / %.1f rpm (62.0 / 38.7)", rpmTarget[0], rpmTarget[1]);
   send("pctSpin=0.75\n"); send("joyCurve=2\n"); send("spinCurve=2\n");          // the cases below use 0.75 / 2 / 2
 
   printf("\n== joystick -> left (M1) / right (M2) ==\n");

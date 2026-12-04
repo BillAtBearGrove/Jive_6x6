@@ -39,8 +39,8 @@ BUILD
   In MotorChannel.h (every board carries its own copy of these numbers):
          #define MOTOR_PN 1164046        1164046 | 1188843 | 1165865: sets Ke, R, V0 for both motors of
                                          the board (both must be the same type). An unknown number stops the build.
-         Kp 1, Ki 1, Kd 0.5, pidRate 0.0025 per ms, rpmMax 150, limitV 24 V (no cap), currentLimitA 20 A, limitAGain 2.5, iTau 15 ms,
-         tripAmps 35 A, rampInc 300 / rampDec 900 counts/s, rpmRampInc 60 / rpmRampDec 400 rpm/s ...
+         Kp 0.003, Ki 0.003, Kd 0.002, iForget 0, pidRate 0.0015 per ms, rpmMax 150, limitV 24 V (no cap), currentLimitA 20 A, limitAGain 2.5, iTau 15 ms,
+         tripAmps 35 A, rampInc 300 / rampDec 900 counts/s, rpmRampInc 40 / rpmRampDec 140 rpm/s ...
   Start-up prints the motor model ("motor PN 1164046 Ke=0.116 R=1.13 V0=0.92"): check it after uploading.
 
 WIRING (all Megas are 5 V logic, no level shifting; common GND is required)
@@ -71,6 +71,17 @@ OUTPUT RAMP
 
 FAULT CAUSE REPORT
   The FAULT line is printed once per fault (no repeats, no plot lines while faulted); the fault command prints the report again.
+
+Feedforward
+  feedforward = (Vo*sign + Ke*rpmCmd + ffRI*R*I) / supplyV, I = slow filtered current. ffRI= (default 1) sets the share of the R*I load term, 0 = off.
+
+PID tuning plot
+  p turns the plot on. psel=0 is the normal plot (I1 I2 r1 r2 c1 c2 f1 f2). psel=1 / psel=2 plot the PID of motor 1 / motor 2:
+    rc  speed command after the rate limit (rpm)       r  rpm estimate (the PID feedback)
+    e   error rc - r (rpm)                              c  output command (counts, +-400 = +-24 V)
+    p i d  PID terms, in counts                         f  feedforward, in counts
+  c = f + p + i + d (within rounding and limits). pscale= (default 1) multiplies e, p, i and d so small signals are readable
+  next to rc / r / c / f. Plot names are the Arduino Serial Plotter legend. tau now defaults to 0.2 s (was 1.6).
   When a fault latches the board prints three lines (100 ms apart) and then the usual FAULT line:
     cause: DRIVER FLT M1 low 6 ms       the Pololu FLT line (short circuit / undervoltage / over-temperature)
     cause: SOFTWARE TRIP ...            the fast current stayed above trip= for tripT
@@ -105,7 +116,7 @@ HOW THE LINK WORKS
   clear theirs; the fault must be gone, and it says if not).
   Settings (Kp, limitA, trip, rpmRamp ...) belong to the board you type them on: tune a slave's
   motors on that slave's USB port. On a slave, <enter> and rpm are refused (the master decides).
-  rpmRampInc (away from zero) and rpmRampDec (toward zero) default to 60 and 400 rpm/s.
+  rpmRampInc (away from zero) and rpmRampDec (toward zero) default to 40 and 140 rpm/s.
   A reversal slows to 0 at the Dec rate, then speeds up at the Inc rate. rpmRamp=x sets both; a bare rpmRamp shows M1/M2. A latched driver fault or
   overcurrent trip still cuts that board's drivers immediately.
 
@@ -135,7 +146,7 @@ HC-05 JOYSTICK
     centre = 0/0;  full forward = both +rpmMax;  full back = both -rpmMax;
     full right = left +rpmMax*pctSpin, right -rpmMax*pctSpin;  full left = the opposite.
   Settings:
-      pctSpin   0.2    speed at a full right/left stick, fraction of rpmMax, limited to 0.1..1
+      pctSpin   0.3    speed at a full right/left stick, fraction of rpmMax, limited to 0.1..1
       joyCurve  1.5    radius curve, limited to 1..4 (1 = linear; 2: half radius = 25 % speed; 1.5: 35 %)
       spinCurve 1.2    forward/back to spin blend, limited to 1..4 (2: a 45 degree push = 25 % of the way to a
                        spin; 1.2: 44 %). With 2 it is steepest near sideways: about 10 rpm per degree at 90

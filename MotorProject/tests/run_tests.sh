@@ -13,14 +13,14 @@
 # Everything is compiled from the MotorCore folder (its src/ folder is what the Arduino IDE builds).
 # The simulated motor is the 1164046 model, so only MOTOR_PN 1164046 can be tested here.
 #
-# The older tests were written with limitV 24 V, limitA 15 A, rpmMax 150, PID gains 0.1 / 0.1 / 0.4, limiter gain 0.5, iTau 30 ms, trip 25 A, ramp 312.5 both ways rpm ramp 200 both ways and pidRate 0.001 (full-speed cases). They are built
+# The older tests were written with limitV 24 V, limitA 15 A, rpmMax 150, PID gains 0.1 / 0.1 / 0.4, limiter gain 0.5, iTau 30 ms, trip 25 A, ramp 312.5 both ways rpm ramp 200 both ways pidRate 0.001 and iForget 0.005 tau 1.6 (full-speed cases). They are built
 # from a throw-away copy of MotorCore with just those default numbers put back (tests/.build, deleted
 # afterwards). defaults_test is built from the untouched sketch.
 set -e
 cd "$(dirname "$0")"
 SRC=../MotorCore
 rm -rf .build && mkdir .build && cp -r $SRC .build/MotorCore
-sed -i '/float limitV  = /s/[0-9.]*f;/24.0f;/; /float currentLimitA = /s/[0-9.]*f;/15.0f;/; /float rpmMax  = /s/[0-9.]*f;/150.0f;/; /float Kp = /s/[0-9.]*f;/0.1f;/; /float Ki = /s/[0-9.]*f;/0.1f;/; /float Kd = /s/[0-9.]*f;/0.4f;/; /float limGain       = /s/[0-9.]*f;/0.5f;/; /float ampsFastTauS  = /s/[0-9.]*f;/0.03f;/; /float tripAmps  = /s/[0-9.]*f;/25.0f;/; /float rampIncCountsPerSec = /s/[0-9.]*f;/312.5f;/; /float rampDecCountsPerSec = /s/[0-9.]*f;/312.5f;/; /float rpmRampIncPerSec = /s/[0-9.]*f;/200.0f;/; /float rpmRampDecPerSec = /s/[0-9.]*f;/200.0f;/; /float pidRateLim = /s/[0-9.]*f;/0.001f;/' .build/MotorCore/src/MotorChannel.h
+sed -i '/float limitV  = /s/[0-9.]*f;/24.0f;/; /float currentLimitA = /s/[0-9.]*f;/15.0f;/; /float rpmMax  = /s/[0-9.]*f;/150.0f;/; /float Kp = /s/[0-9.]*f;/0.1f;/; /float Ki = /s/[0-9.]*f;/0.1f;/; /float Kd = /s/[0-9.]*f;/0.4f;/; /float limGain       = /s/[0-9.]*f;/0.5f;/; /float ampsFastTauS  = /s/[0-9.]*f;/0.03f;/; /float tripAmps  = /s/[0-9.]*f;/25.0f;/; /float rampIncCountsPerSec = /s/[0-9.]*f;/312.5f;/; /float rampDecCountsPerSec = /s/[0-9.]*f;/312.5f;/; /float rpmRampIncPerSec = /s/[0-9.]*f;/200.0f;/; /float rpmRampDecPerSec = /s/[0-9.]*f;/200.0f;/; /float pidRateLim = /s/[0-9.]*f;/0.001f;/; /float iForget = /s/[0-9.]*f;/0.005f;/; /float ffRI = /s/[0-9.]*f;/0.0f;/; /float currentTauS  *= /s/[0-9.]*f;/1.6f;/' .build/MotorCore/src/MotorChannel.h
 
 build_run() {   # $1 = MotorCore folder to build from, $2 = test name, $3.. = its source files
   SK=$1; N=$2; shift 2
@@ -38,5 +38,6 @@ build_run $T one_slave_test one_slave_test.cpp
 build_run $T autostart_test autostart_test.cpp
 build_run $T system_test system_test.cpp
 build_run $T console_test console_test.cpp
+build_run $SRC pid_plot_test pid_plot_test.cpp
 build_run $SRC defaults_test defaults_test.cpp
 rm -rf .build

@@ -1,4 +1,4 @@
-// Host test with the user's REAL defaults: rpmMax 100, limitV 12 V, limitA 6 A, pctSpin 0.2, joyCurve 1.5, spinCurve 1.2,
+// Host test with the user's REAL defaults: rpmMax 100, limitV 12 V, limitA 6 A, pctSpin 0.3, joyCurve 1.5, spinCurve 1.2,
 // standalone, drive mode, run on at power-up. Checks what the 12 V cap does to the joystick range.
 #include <stdarg.h>
 #include <string>
@@ -32,7 +32,7 @@ int main() {
   runFor(0.5);
   printf("== the real defaults ==\n");
   Serial.out.clear(); send("limitV\n"); send("limitA\n"); send("pctSpin\n");
-  check(has("limitV: M1=24.0") && has("limitA: M1=20.0") && has("pctSpin = 0.20"), "limitV 24 V (no cap), limitA 20 A, pctSpin 0.2");
+  check(has("limitV: M1=24.0") && has("limitA: M1=20.0") && has("pctSpin = 0.30"), "limitV 24 V (no cap), limitA 20 A, pctSpin 0.3");
   check(run && driveMode, "run on and drive mode at power-up");
   send("joyDead=5\n");
 
@@ -57,8 +57,8 @@ int main() {
 
   printf("\n== what still reaches its target ==\n");
   hold("JOYSTICK:0,50\n", 10.0);
-  double rm = motor[0].s.rpmMax, half = rm * pow(0.5, 1.5), spin = rm * 0.2;
-  check(fabs(spd(0) - half) < 5 && fabs(spd(1) - half) < 5, "half stick forward: %.0f / %.0f rpm (target %.1f)", spd(0), spd(1), half);
+  double rm = motor[0].s.rpmMax, half = rm * pow(0.5, 1.5), spin = rm * 0.3;
+  check(fabs(spd(0) - half) < 10 && fabs(spd(1) - half) < 10, "half stick forward, PID off (feedforward only), within 10 rpm: %.0f / %.0f rpm (target %.1f)", spd(0), spd(1), half);
   hold("JOYSTICK:100,0\n", 10.0);
   check(fabs(spd(0) - spin) < 5 && fabs(spd(1) + spin) < 5, "full right spin: %.0f / %.0f rpm (target +-%.0f)", spd(0), spd(1), spin);
   hold("JOYSTICK:0,0\n", 4.0);

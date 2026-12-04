@@ -27,7 +27,8 @@
 //   <enter>        start / stop            sel=1|2|b   choose motor(s) for the commands below
 //   75             set speed in rpm        rpm=75      same thing
 //   Kp= Ki= Kd= iForget= pidRate=          PID settings (per ms, as in your PID class)
-//   Ke= R= Vo=                             motor model
+//   Ke= R= Vo=                             motor model (feedforward = Vo + Ke*rpm + ffRI*R*I)
+//   ffRI=          share of the R*I load term in the feedforward (1 = full, 0 = off)
 //   tau=           slow current filter (rpm estimate only), seconds
 //   rampInc= rampDec=  output ramp away from / toward zero, counts per second (ramp= sets both; Dec is also the
 //                  shutdown and fault ramp)
@@ -37,6 +38,7 @@
 //   limitV=        output voltage cap per motor, volts (24 = supply = no cap)
 //   trip= tripT=   overcurrent trip: amps, and how long (seconds) it must last. The trip is
 //                  separate from the limit: keep trip well above limit.
+//   psel=0|1|2     plot type: 0 normal, 1 = M1 PID plot, 2 = M2 PID plot (rc r e c p i d f); pscale= multiplies e p i d
 //   m  measure     p  plot on/off     t  task timing     r  clear a latched fault     h  help
 //   Type any setting's name on its own (Kp, limitA, tau, rpm, sel ...) to read its value.
 // HC-05 joystick (master and standalone; the slaves have none): sel=d makes it drive the machine. X and Y
@@ -157,6 +159,8 @@ const uint8_t SEL_ALL = (uint8_t)((1 << NUM_SEL) - 1);
 
 bool    run = false;            // <enter> toggles (a slave is always "running": the master decides)
 bool    plotOn = false;
+uint8_t psel = 0;               // plot type: 0 = currents/rpm/cmd (default), 1 = M1 PID plot, 2 = M2 PID plot
+float   pscale = 1.0f;          // multiplies e, p, i, d in the PID plot
 bool    plotBusy = false;       // a plot line is part-way out
 uint8_t sel = 0x03;             // motors the commands apply to: bit0 = M1 ... (master: bit5 = M6)
 bool    driveMode = false;      // master, sel=d: the joystick drives the machine (left M1,3,5 / right M2,4,6); sel is then "all"
@@ -673,6 +677,31 @@ static void plotSlice(uint8_t slice) {
   }
 }
 
+static void pidPlotSlice(uint8_t slice) {
+  // rc = speed command after the ramp (rpm), r = rpm estimate, e = error, c = output command (counts),
+  // p i d = PID terms in counts, f = feedforward in counts. e p i d are multiplied by pscale.
+  static float v[8];
+  const float k = (float)motor[psel - 1].s.maxOut;
+  switch (slice) {
+    case 0: {
+      const MotorChannel& m = motor[psel - 1];
+      v[0] = m.rpmCmd();                v[1] = m.rpmEst();
+      v[2] = (m.rpmCmd() - m.rpmEst()) * pscale;
+      v[3] = (float)m.cmd();
+      v[4] = m.pidP() * k * pscale;     v[5] = m.pidI() * k * pscale;     v[6] = m.pidD() * k * pscale;
+      v[7] = m.ffTerm() * k;
+      Con.print(F("rc:")); Con.print(v[0], 1); break;
+    }
+    case 1: Con.print(F(",r:")); Con.print(v[1], 1); break;
+    case 2: Con.print(F(",e:")); Con.print(v[2], 2); break;
+    case 3: Con.print(F(",c:")); Con.print(v[3], 0); break;
+    case 4: Con.print(F(",p:")); Con.print(v[4], 2); break;
+    case 5: Con.print(F(",i:")); Con.print(v[5], 2); break;
+    case 6: Con.print(F(",d:")); Con.print(v[6], 2); break;
+    case 7: Con.print(F(",f:")); Con.println(v[7], 1); plotBusy = false; break;
+  }
+}
+
 #if ROLE == ROLE_MASTER
 static void printRemoteFault() {
   Con.print(F("FAULT"));
@@ -783,7 +812,7 @@ void slowTask(uint8_t slice) {
   }
   if (slice == 2 && clearFailedMsg) { clearFailedMsg = false; Con.println(F("remote fault still present")); }
 #endif
-  if (plotBusy) plotSlice(slice);
+  if (plotBusy) { if (psel) pidPlotSlice(slice); else plotSlice(slice); }
 }
 
 // ------------------------------------------------------------------ commands
@@ -803,6 +832,7 @@ const Var VARS[] = {
   {"Ke",      &MotorSettings::Ke,               0.01f,    1.0f},
   {"R",       &MotorSettings::R,                0.01f,    20.0f},
   {"Vo",      &MotorSettings::V0,               0.0f,     3.0f},
+  {"ffRI",    &MotorSettings::ffRI,             0.0f,     2.0f},      // feedforward share of R*I
   {"tau",     &MotorSettings::currentTauS,      0.001f,   60.0f},
   {"rampInc", &MotorSettings::rampIncCountsPerSec, 1.0f,  4000.0f},     // away from zero
   {"rampDec", &MotorSettings::rampDecCountsPerSec, 1.0f,  4000.0f},     // toward zero
@@ -879,6 +909,14 @@ static bool queryVariable(const char* name) {
   }
   if (strcmp(name, "faultMs") == 0) {
     Con.print(F("faultMs = ")); Con.println(faultMs, 0);
+    return true;
+  }
+  if (strcmp(name, "psel") == 0) {
+    Con.print(F("psel = ")); Con.println(psel);
+    return true;
+  }
+  if (strcmp(name, "pscale") == 0) {
+    Con.print(F("pscale = ")); Con.println(pscale, 3);
     return true;
   }
   if (strcmp(name, "sel") == 0) {
@@ -1056,11 +1094,11 @@ static bool timingLine(uint8_t i) {
 static bool helpLine(uint8_t i) {
   switch (i) {
     case 0: Con.println(F("<enter> run/stop | sel=1|2|b | 75 or rpm=75")); return true;
-    case 1: Con.println(F("Kp= Ki= Kd= iForget= pidRate= | Ke= R= Vo=")); return true;
+    case 1: Con.println(F("Kp= Ki= Kd= iForget= pidRate= | Ke= R= Vo= ffRI=")); return true;
     case 2: Con.println(F("tau= rampInc/Dec= rpmRampInc/Dec= (per s)")); return true;
     case 3: Con.println(F("limitA= limitAGain= iTau= (amps)  limitV= (volts)")); return true;
     case 4: Con.println(F("trip= tripT= faultMs= (A, s, ms; ms 0 = off)")); return true;
-    case 5: Con.println(F("m measure | p plot | t timing (us) | r clear fault")); return true;
+    case 5: Con.println(F("m measure | p plot (psel=0..2, pscale=) | t timing | r clear")); return true;
     case 6: Con.println(F("a name alone (Kp, limitA, rpm, sel...) shows its value")); return true;
 #if ROLE == ROLE_MASTER
     case 7: Con.println(F("MASTER: sel=1..6|b|a (3-6 = slave motors)")); return true;
@@ -1206,6 +1244,12 @@ static void handleCommand(char* cmd) {
     } else if (strcmp(name, "faultMs") == 0) {
       faultMs = constrain((float)atof(val), 0.0f, 500.0f);
       Con.print(F("faultMs = ")); Con.println(faultMs, 0);
+    } else if (strcmp(name, "psel") == 0) {
+      psel = (uint8_t)constrain((int)atof(val), 0, 2);
+      Con.print(F("psel = ")); Con.println(psel);
+    } else if (strcmp(name, "pscale") == 0) {
+      pscale = constrain((float)atof(val), 0.001f, 1000.0f);
+      Con.print(F("pscale = ")); Con.println(pscale, 3);
     } else if (strcmp(name, "rpm") == 0) {
       setTargets(atof(val));
     } else {

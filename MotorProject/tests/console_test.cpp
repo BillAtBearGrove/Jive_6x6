@@ -29,7 +29,7 @@ int main() {
   printf("== both ports take commands, both show the reply ==\n");
   Serial.out.clear(); Serial1.out.clear();
   Serial1.feed("pctSpin\n"); runFor(0.1);
-  check(hasU("pctSpin = 0.20") && hasC("pctSpin = 0.20"), "command on the console port: reply on USB and console");
+  check(hasU("pctSpin = 0.30") && hasC("pctSpin = 0.30"), "command on the console port: reply on USB and console");
   Serial.out.clear(); Serial1.out.clear();
   Serial.feed("joyCurve\n"); runFor(0.1);
   check(hasU("joyCurve = 1.50") && hasC("joyCurve = 1.50"), "command on USB: reply on USB and console");

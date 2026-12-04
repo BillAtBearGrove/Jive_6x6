@@ -24,6 +24,10 @@ class PID
     void setLimits(float Out_min_, float Out_max_);
     void setRateLimit(float rateLimInc_, float rateLimDec_ = 0);
     void reset(float resetValue = 0);
+    // last terms of calc(), for plotting only (read-only)
+    float lastP() const { return lastPterm; }
+    float lastI() const { return lastIterm; }
+    float lastD() const { return lastDterm; }
 
   private:
     float Kp = 0.1;
@@ -35,6 +39,7 @@ class PID
     float Out_min = -1;
     float Out_max = 1;
     float Out_prev = 0;
+    float lastPterm = 0, lastIterm = 0, lastDterm = 0;
     float rateLimInc = 10000; // effectively disabled as default
     float rateLimDec = 10000;
     unsigned long previousTime = millis(); // init at current time
