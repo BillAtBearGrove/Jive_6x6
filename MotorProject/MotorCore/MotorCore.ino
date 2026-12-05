@@ -268,7 +268,7 @@ static void clearFault() {
 float   faultMs = 20.0f;
 
 // Burst current sampling (iBurst readings averaged right before each motor's step). 1 = off (default).
-uint8_t iBurst = 1;
+uint8_t iBurst = 32;
 const uint8_t IBURST_MAX = 32;
 static void applyBurstMode() {
   for (uint8_t i = 0; i < 2; i++) motor[i].setBurstMode(iBurst > 1);

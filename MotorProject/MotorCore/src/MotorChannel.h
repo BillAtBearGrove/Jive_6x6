@@ -9,7 +9,7 @@
 //   of the board. Both motors on a board must be the same type; the Ke= R= Vo= commands can
 //   still tune one motor while running (not saved). To add a motor: one more #elif block below.
 #ifndef MOTOR_PN
-#define MOTOR_PN 1164046
+#define MOTOR_PN 1165865
 #endif
 
 // Motor model, from your measured data:  Ke volts per rpm, R ohms, V0 volts.
@@ -38,15 +38,15 @@ struct MotorSettings {
   float R  = MOTOR_R;         // ohms
   float V0 = MOTOR_V0;        // volts
   float riSlewPerSec = 5.0f;         // the R*I term is released / re-engaged at this rate (1.0 = full in one second)
-  float ffRI = 1.0f;                 // fraction of R*I (filtered current) added to the feedforward: 1 = full, 0 = off
+  float ffRI = 1.6f;                 // fraction of R*I (filtered current) added to the feedforward: 1 = full, 0 = off
 
   // ---- PID (same meaning as in your PID class: Ki, Kd, iForget and the
   //      rate limit are per millisecond) ----
-  float Kp = 0.0030f;
-  float Ki = 0.0030f;
-  float Kd = 0.0020f;
+  float Kp = 0.000f;
+  float Ki = 0.000f;
+  float Kd = 0.000f;
   float iForget = 0.00f;
-  float pidRateLim = 0.0015f;  // PID output change per ms (output range is -1..1)
+  float pidRateLim = 0.01f;  // PID output change per ms (output range is -1..1)
 
   // ---- limits ----
   float rpmMax  = 150.0f;
@@ -62,7 +62,7 @@ struct MotorSettings {
   float rpmRampIncPerSec = 40.0f;    // speed-command ramp AWAY from zero, rpm per second (60 = 0 to 150 rpm in 2.5 s)
   float rpmRampDecPerSec = 140.0f;   // speed-command ramp TOWARD zero, rpm per second (a reversal slows at this
                                      // rate to 0, then speeds up at the Inc rate)
-  float currentTauS      = 0.2f;     // current filter time constant (your filt=0.0005 at 0.8 ms)
+  float currentTauS      = 0.1f;     // current filter time constant (your filt=0.0005 at 0.8 ms)
                                      // used only by the rpm estimate; lower it if you want a faster estimate
 
   // ---- current limit (the limiter) ----
@@ -71,7 +71,7 @@ struct MotorSettings {
   // the torque limit for testing. The master can only lower it (setBudgetLimit).
   float currentLimitA = 20.0f;       // amps per motor
   float limGain       = 2.5f;        // output fraction per second, per amp over the limit
-  float ampsFastTauS  = 0.015f;       // fast current filter used by the limiter and the trip
+  float ampsFastTauS  = 0.010f;       // fast current filter used by the limiter and the trip
 
   // ---- overcurrent trip (separate from the limiter; checked in the fast task) ----
   float tripAmps  = 35.0f;           // trip when the fast current is above this ...
