@@ -28,7 +28,8 @@ static double spd(int i) { if ((long)(g_us - g_plant[i].last) > 0) g_plant[i].ad
 static void hold(const char* msg, double t) { for (double x = 0; x < t; x += 0.2) joy(msg, 0.2); }
 
 int main() {
-  setup(); Serial.blockEvents = 0;
+  setup();
+  for (int i = 0; i < 2; i++) { g_plant[i].Ke = motor[i].s.Ke; g_plant[i].R = motor[i].s.R; g_plant[i].V0 = motor[i].s.V0; } Serial.blockEvents = 0;   // the simulated motor is the configured motor
   runFor(0.5);
   printf("== the real defaults ==\n");
   Serial.out.clear(); send("limitV\n"); send("limitA\n"); send("pctSpin\n");
@@ -52,12 +53,13 @@ int main() {
   printf("\n== typing limitV=12 brings the 12 V cap back ==\n");
   send("limitV=12\n");
   hold("JOYSTICK:0,100\n", 12.0);
-  check(spd(0) > 80 && spd(0) < 100, "limitV=12: full forward only reaches %.0f rpm (the cap)", spd(0));
+  double cap12 = (12.0 - motor[0].s.V0) / motor[0].s.Ke;
+  check(fabs(spd(0) - cap12) < 6, "limitV=12: full forward only reaches %.0f rpm (the cap)", spd(0));
   hold("JOYSTICK:0,0\n", 4.0);
 
   printf("\n== what still reaches its target ==\n");
   hold("JOYSTICK:0,50\n", 10.0);
-  double rm = motor[0].s.rpmMax, half = rm * pow(0.5, 1.5), spin = rm * 0.3;
+  double rm = motor[0].s.rpmMax, half = rm * pow(0.5, joyCurve), spin = rm * 0.3;
   check(fabs(spd(0) - half) < 10 && fabs(spd(1) - half) < 10, "half stick forward, PID off (feedforward only), within 10 rpm: %.0f / %.0f rpm (target %.1f)", spd(0), spd(1), half);
   hold("JOYSTICK:100,0\n", 10.0);
   check(fabs(spd(0) - spin) < 5 && fabs(spd(1) + spin) < 5, "full right spin: %.0f / %.0f rpm (target +-%.0f)", spd(0), spd(1), spin);

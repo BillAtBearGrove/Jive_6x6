@@ -36,7 +36,7 @@ class MainActivity : ComponentActivity() {
                     secondary = Color(0xFFFFB74D),
                 )
             ) {
-                ControllerScreen(vm)
+                ControllerScreen(vm, onExit = { finishAndRemoveTask() })
             }
         }
     }

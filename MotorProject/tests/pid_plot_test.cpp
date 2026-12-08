@@ -28,11 +28,12 @@ static double spd(int i) { if ((long)(g_us - g_plant[i].last) > 0) g_plant[i].ad
 static void hold(const char* msg, double t) { for (double x = 0; x < t; x += 0.2) joy(msg, 0.2); }
 
 int main() {
-  setup(); Serial.blockEvents = 0;
+  setup();
+  for (int i = 0; i < 2; i++) { g_plant[i].Ke = motor[i].s.Ke; g_plant[i].R = motor[i].s.R; g_plant[i].V0 = motor[i].s.V0; } Serial.blockEvents = 0;   // the simulated motor is the configured motor
   runFor(0.5);
   printf("== psel / pscale ==\n");
   Serial.out.clear(); send("psel\n"); send("pscale\n"); send("tau\n");
-  check(has("psel = 0") && has("pscale = 1.000") && has("tau: M1=0.2"), "psel 0, pscale 1, tau 0.2 by default");
+  check(has("psel = 0") && has("pscale = 1.000") && has("tau: M1=0.1"), "psel 0, pscale 1, tau 0.1 by default");
   send("sel=d\n"); send("sel=1\n"); send("rpm=80\n"); send("run\n");
   if (!run) send("\n");
   send("p\n"); runFor(2.0);
@@ -81,16 +82,16 @@ int main() {
   // h: snapshot of the settings
   send("p\n"); runFor(0.3);
   Serial.out.clear(); send("h\n"); runFor(1.0);
-  check(has("Kp=0.003 Ki=0.003 Kd=0.002 iForget=0"), "h shows the PID values with only the digits they need");
-  check(has("pidRate=0.0015") && has("tau=0.2") && has("ffRI=1 riSlew=5") && has("iBurst=1"), "h shows pidRate, tau, ffRI, riSlew, iBurst");
+  check(has("Kp=0 Ki=0 Kd=0 iForget=0"), "h shows the PID values with only the digits they need");
+  check(has("pidRate=0.01") && has("tau=0.1") && has("ffRI=1 riSlew=5") && has("iBurst=1"), "h shows pidRate, tau, ffRI, riSlew, iBurst");
   check(has("rampInc=300 rampDec=900 rpmRampInc=40 rpmRampDec=140"), "h shows the ramps");
-  check(has("limitA=20") && has("limitV=24") && has("faultMs=20") && has("psel=") && has("pctSpin=0.3"), "h shows limits, faultMs, psel, joystick values");
+  check(has("limitA=20 limitAGain=2.5 iTau=0.01 limitV=24") && has("faultMs=20") && has("psel=") && has("pctSpin=0.3 joyCurve=2 spinCurve=1.5"), "h shows limits, faultMs, psel, joystick values");
   check(!has("\nM2 "), "no M2 lines while M1 and M2 match");
   send("sel=2\n"); send("Kp=0.01\n"); send("sel=b\n");
   Serial.out.clear(); send("h\n"); runFor(1.0);
-  check(has("Kp=0.003 ") && has("\nM2 Kp=0.01"), "h lists a different M2 value after the main block");
+  check(has("Kp=0 ") && has("\nM2 Kp=0.01"), "h lists a different M2 value after the main block");
   check(Serial.blockEvents == 0, "no print blocked while h prints");
-  send("sel=2\n"); send("Kp=0.003\n"); send("sel=b\n"); send("p\n"); runFor(0.2);
+  send("sel=2\n"); send("Kp=0\n"); send("sel=b\n"); send("p\n"); runFor(0.2);
   send("psel=2\n"); Serial.out.clear(); runFor(0.4);
   a = Serial.out.find("rc:"); b = Serial.out.find('\n', a);
   float rcm2 = -1; sscanf(Serial.out.substr(a, b - a).c_str(), "rc:%f", &rcm2);

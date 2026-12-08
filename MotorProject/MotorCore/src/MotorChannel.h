@@ -38,13 +38,13 @@ struct MotorSettings {
   float R  = MOTOR_R;         // ohms
   float V0 = MOTOR_V0;        // volts
   float riSlewPerSec = 5.0f;         // the R*I term is released / re-engaged at this rate (1.0 = full in one second)
-  float ffRI = 1.6f;                 // fraction of R*I (filtered current) added to the feedforward: 1 = full, 0 = off
+  float ffRI = 1.0f;                 // fraction of R*I (filtered current) added to the feedforward: 1 = full, 0 = off
 
   // ---- PID (same meaning as in your PID class: Ki, Kd, iForget and the
   //      rate limit are per millisecond) ----
-  float Kp = 0.000f;
-  float Ki = 0.000f;
-  float Kd = 0.000f;
+  float Kp = 0.0f;
+  float Ki = 0.0f;
+  float Kd = 0.0f;
   float iForget = 0.00f;
   float pidRateLim = 0.01f;  // PID output change per ms (output range is -1..1)
 
@@ -71,7 +71,7 @@ struct MotorSettings {
   // the torque limit for testing. The master can only lower it (setBudgetLimit).
   float currentLimitA = 20.0f;       // amps per motor
   float limGain       = 2.5f;        // output fraction per second, per amp over the limit
-  float ampsFastTauS  = 0.010f;       // fast current filter used by the limiter and the trip
+  float ampsFastTauS  = 0.01f;       // fast current filter used by the limiter and the trip
 
   // ---- overcurrent trip (separate from the limiter; checked in the fast task) ----
   float tripAmps  = 35.0f;           // trip when the fast current is above this ...

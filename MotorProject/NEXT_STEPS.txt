@@ -33,3 +33,6 @@ Parked (2026-12-04): tone wheel / speed measurement, until burst mode is tested 
 Added 2026-12-04 (afternoon): built R*I release with slew (riSlew=, default 5/s) and burst sampling (iBurst=, default 1 = off).
   To test: iBurst=8 (try 16), then lower tau (0.2 -> 0.05) and compare noise in r / f / c with psel=1. Use t to check the timing cost.
   Compare ffRI ceiling with and without burst (it was 0.35 without).
+
+Synced to the bench settings 2026-12-04 (night): MOTOR_PN 1165865 (Ke 0.13, R 0.43, Vo 1.88), Kp=Ki=Kd=0, pidRate 0.01, tau 0.1, iTau 0.01,
+iBurst 32, ffRI 1, joyCurve 2, spinCurve 1.5. Tests use the same constants in the simulated motor.

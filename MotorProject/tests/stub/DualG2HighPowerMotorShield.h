@@ -52,7 +52,7 @@ private:
     g_plant[i].V = g_driversEnabled ? 24.0 * s / 400.0 : 0.0;
   }
   unsigned int cur(int i) {
-    g_us += 112;                        // one analogRead on a 16 MHz AVR
+    g_us += ((ADCSRA & 7) == 5) ? 30 : 112;   // one analogRead on a 16 MHz AVR: 112 us at the default ADC clock, about 30 us at /32
     g_plant[i].advance(g_us);
     return (unsigned int)(g_plant[i].current() * 1000.0);   // integer milliamps, like the real library
   }

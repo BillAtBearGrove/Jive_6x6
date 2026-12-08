@@ -465,8 +465,8 @@ float    joyLastL = 0.0f, joyLastR = 0.0f;   // last left / right output sent (l
 bool     joyForce = true;                    // apply the next message even if unchanged
 float    driveS = 0.0f;                      // spin share of the last drive calculation (for the 'drive' query)
 float    pctSpin   = 0.3f;                   // speed at a full-right / full-left stick, as a fraction of rpmMax (0.1..1)
-float    joyCurve  = 1.5f;                   // stick radius -> speed: speed = radius^joyCurve (1 = linear)
-float    spinCurve = 1.2f;                   // forward/back -> spin blend: spin share = turn^spinCurve (1 = linear)
+float    joyCurve  = 2.0f;                   // stick radius -> speed: speed = radius^joyCurve (1 = linear)
+float    spinCurve = 1.5f;                   // forward/back -> spin blend: spin share = turn^spinCurve (1 = linear)
 float    joyDead   = 5.0f;                   // dead band around the centre, percent of the radius
 static char     btBuf[BT_LINE_MAX];
 static uint8_t  btLen = 0;

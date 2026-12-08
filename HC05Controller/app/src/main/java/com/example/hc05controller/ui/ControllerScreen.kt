@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -91,7 +92,7 @@ private val PanelBg = Color.Black.copy(alpha = 0.45f)
 private val PanelShape = RoundedCornerShape(14.dp)
 
 @Composable
-fun ControllerScreen(vm: ControllerViewModel) {
+fun ControllerScreen(vm: ControllerViewModel, onExit: () -> Unit) {
     val context = LocalContext.current
     val view = LocalView.current
     val haptic = LocalHapticFeedback.current
@@ -101,6 +102,8 @@ fun ControllerScreen(vm: ControllerViewModel) {
     var showPicker by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showConfigEditor by remember { mutableStateOf(false) }
+    var showCloseDialog by remember { mutableStateOf(false) }
+    var closeHasChanges by remember { mutableStateOf(false) }
 
     val toast: (String) -> Unit = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
 
@@ -179,6 +182,10 @@ fun ControllerScreen(vm: ControllerViewModel) {
                 onDisconnect = { vm.disconnect() },
                 onClear = vm::clearLog,
                 onSettings = { showSettings = true },
+                onClose = {
+                    closeHasChanges = vm.hasUnsavedChanges()
+                    showCloseDialog = true
+                },
             )
             Spacer(Modifier.size(10.dp))
             Row(
@@ -293,6 +300,17 @@ fun ControllerScreen(vm: ControllerViewModel) {
             )
         }
 
+        if (showCloseDialog) {
+            CloseDialog(
+                hasChanges = closeHasChanges,
+                onClose = { save ->
+                    showCloseDialog = false
+                    vm.closeApp(save, onExit)
+                },
+                onCancel = { showCloseDialog = false },
+            )
+        }
+
         if (showConfigEditor) {
             ConfigEditorDialog(
                 initial = vm.configJson,
@@ -315,6 +333,7 @@ private fun TopBar(
     onDisconnect: () -> Unit,
     onClear: () -> Unit,
     onSettings: () -> Unit,
+    onClose: () -> Unit,
 ) {
     val (dot, text) = when (state) {
         is ConnState.Connected -> Color(0xFF66BB6A) to "Connected · ${state.name}"
@@ -354,7 +373,44 @@ private fun TopBar(
         IconButton(onClick = onSettings) {
             Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = Color.White)
         }
+        IconButton(onClick = onClose) {
+            Icon(Icons.Filled.Close, contentDescription = "Close app", tint = Color.White)
+        }
     }
+}
+
+@Composable
+private fun CloseDialog(
+    hasChanges: Boolean,
+    onClose: (save: Boolean) -> Unit,
+    onCancel: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Close app?") },
+        text = {
+            Text(
+                if (hasChanges) {
+                    "You changed the config or pictures since the app was opened. " +
+                        "Keep those changes or go back to how they were?\n\n" +
+                        "Closing sends the stop message and disconnects."
+                } else {
+                    "Closing sends the stop message and disconnects."
+                }
+            )
+        },
+        confirmButton = {
+            if (hasChanges) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { onClose(false) }) { Text("Discard & close") }
+                    Button(onClick = { onClose(true) }) { Text("Save & close") }
+                }
+            } else {
+                Button(onClick = { onClose(true) }) { Text("Close") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -522,13 +578,15 @@ private fun SettingsDialog(
             ) {
                 Text("Controller config", fontWeight = FontWeight.Bold)
                 Text(
-                    "Labels, buttons, sliders, message formats, rates and stop behaviour all come from a JSON config.",
+                    "Labels, buttons, sliders, message formats, rates and stop behaviour all come from a " +
+                        "JSON config (.json file). Changes apply right away; the ✕ button lets you keep " +
+                        "or discard them when you close.",
                     fontSize = 13.sp,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onEditConfig) { Text("Edit") }
-                    OutlinedButton(onClick = onImportConfig) { Text("Import file") }
-                    OutlinedButton(onClick = onExportConfig) { Text("Export file") }
+                    OutlinedButton(onClick = onEditConfig) { Text("Edit config") }
+                    OutlinedButton(onClick = onImportConfig) { Text("Import config") }
+                    OutlinedButton(onClick = onExportConfig) { Text("Export config") }
                 }
                 if (confirmReset) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -543,7 +601,7 @@ private fun SettingsDialog(
                     TextButton(onClick = { confirmReset = true }) { Text("Reset to default…") }
                 }
 
-                Text("Pictures", fontWeight = FontWeight.Bold)
+                Text("Pictures (JPG, PNG, etc.)", fontWeight = FontWeight.Bold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(onClick = onPickBackground) {
                         Text(if (hasBackground) "Change background" else "Set background")

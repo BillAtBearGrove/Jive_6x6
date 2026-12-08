@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -53,6 +54,15 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var config: ControllerConfig by mutableStateOf(ControllerConfig.parse(ControllerConfig.DEFAULT_JSON))
         private set
+
+    // Changes apply (and are stored) immediately, so nothing is lost if the app is killed.
+    // The close button can then keep them ("save") or roll back to how things were at app start
+    // or at the last save ("discard").
+    /** Config as of app start or the last save-and-close. */
+    private var savedConfigJson: String = ControllerConfig.DEFAULT_JSON
+
+    /** Pictures changed this session: slot -> whether an original existed (copied to a .bak file). */
+    private val pictureBackups = ConcurrentHashMap<ImageSlot, Boolean>()
 
     /** Current slider positions, one per configured slider. */
     val sliderValues = mutableStateListOf<Float>()
@@ -80,6 +90,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         if (saved == null || applyConfig(saved, persist = false) != null) {
             applyConfig(ControllerConfig.DEFAULT_JSON, persist = false)
         }
+        savedConfigJson = configJson
 
         viewModelScope.launch { client.lines.collect { handleLine(it) } }
 
@@ -103,6 +114,8 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { sendLoop() }
 
         viewModelScope.launch {
+            // Backups left over from a session that ended without using the close button are stale.
+            withContext(Dispatchers.IO) { ImageSlot.entries.forEach { backupFor(it).delete() } }
             background = withContext(Dispatchers.IO) { decode(fileFor(ImageSlot.BACKGROUND)) }
             picture = withContext(Dispatchers.IO) { decode(fileFor(ImageSlot.PICTURE)) }
         }
@@ -318,6 +331,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val file = fileFor(slot)
             val bmp = withContext(Dispatchers.IO) {
+                backupOriginal(slot, file)
                 if (uri == null) {
                     file.delete()
                     null
@@ -340,6 +354,70 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun fileFor(slot: ImageSlot) = File(getApplication<Application>().filesDir, slot.fileName)
+
+    private fun backupFor(slot: ImageSlot) = File(getApplication<Application>().filesDir, slot.fileName + ".bak")
+
+    /** Before the first change to a picture this session, keep a copy of the original. */
+    private fun backupOriginal(slot: ImageSlot, file: File) {
+        if (pictureBackups.containsKey(slot)) return
+        val existed = file.exists()
+        if (existed) {
+            try {
+                file.copyTo(backupFor(slot), overwrite = true)
+            } catch (e: Exception) {
+                // Without a backup, discard can't restore this picture; keep going anyway.
+            }
+        }
+        pictureBackups[slot] = existed
+    }
+
+    // ---- Save / discard on close ----------------------------------------------------------
+
+    /** True if the config or pictures changed since app start (or the last save-and-close). */
+    fun hasUnsavedChanges(): Boolean = configJson != savedConfigJson || pictureBackups.isNotEmpty()
+
+    /**
+     * Close button: stops and disconnects first, then keeps or rolls back this session's
+     * config/picture changes, then calls [onDone] (which closes the screen).
+     */
+    fun closeApp(save: Boolean, onDone: () -> Unit) {
+        disconnect("Closed")
+        viewModelScope.launch {
+            if (save) commitChanges() else discardChanges()
+            onDone()
+        }
+    }
+
+    private suspend fun commitChanges() {
+        savedConfigJson = configJson
+        withContext(Dispatchers.IO) {
+            pictureBackups.keys.forEach { backupFor(it).delete() }
+            pictureBackups.clear()
+        }
+    }
+
+    private suspend fun discardChanges() {
+        if (configJson != savedConfigJson) applyConfig(savedConfigJson)
+        withContext(Dispatchers.IO) {
+            for ((slot, existed) in pictureBackups) {
+                val file = fileFor(slot)
+                val bak = backupFor(slot)
+                try {
+                    if (existed) {
+                        if (bak.exists()) bak.copyTo(file, overwrite = true)
+                    } else {
+                        file.delete()
+                    }
+                } catch (e: Exception) {
+                    // best effort
+                }
+                bak.delete()
+            }
+            pictureBackups.clear()
+        }
+        background = withContext(Dispatchers.IO) { decode(fileFor(ImageSlot.BACKGROUND)) }
+        picture = withContext(Dispatchers.IO) { decode(fileFor(ImageSlot.PICTURE)) }
+    }
 
     private fun decode(file: File, maxDim: Int = 1600): ImageBitmap? {
         if (!file.exists()) return null

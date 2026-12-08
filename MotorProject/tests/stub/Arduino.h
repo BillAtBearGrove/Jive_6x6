@@ -23,6 +23,8 @@ inline int digitalRead(int p) { return p == 23 ? g_conState : g_btState; }
 #define min(a,b) ((a)<(b)?(a):(b))
 
 extern unsigned long g_us;
+static unsigned char ADCSRA = 0x87;      // ADC control register: low 3 bits = clock prescaler (7 = /128 default, 5 = /32)
+#define ADCSRA ADCSRA
 unsigned long millis();
 unsigned long micros();
 inline void delay(unsigned long ms) { g_us += ms * 1000UL; }

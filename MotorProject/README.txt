@@ -37,9 +37,9 @@ BUILD
   The three ROLE_* numbers above them (0, 1, 2) must not be changed; a mistake stops the build
   with a message. The master and the slaves must always run the same version of the files.
   In MotorChannel.h (every board carries its own copy of these numbers):
-         #define MOTOR_PN 1164046        1164046 | 1188843 | 1165865: sets Ke, R, V0 for both motors of
+         #define MOTOR_PN 1165865        1164046 | 1188843 | 1165865: sets Ke, R, V0 for both motors of
                                          the board (both must be the same type). An unknown number stops the build.
-         Kp 0.003, Ki 0.003, Kd 0.002, iForget 0, pidRate 0.0015 per ms, rpmMax 150, limitV 24 V (no cap), currentLimitA 20 A, limitAGain 2.5, iTau 15 ms,
+         Kp 0, Ki 0, Kd 0 (PID off, feedforward only), iForget 0, pidRate 0.01 per ms, rpmMax 150, limitV 24 V (no cap), currentLimitA 20 A, limitAGain 2.5, iTau 15 ms,
          tripAmps 35 A, rampInc 300 / rampDec 900 counts/s, rpmRampInc 40 / rpmRampDec 140 rpm/s ...
   Start-up prints the motor model ("motor PN 1164046 Ke=0.116 R=1.13 V0=0.92"): check it after uploading.
 
@@ -81,7 +81,7 @@ h and ?
 
 R*I release and burst sampling
   The R*I term is released while the speed command is coming down (or reversing) and eased back in at riSlew= per second (default 5 = 0.2 s).
-  iBurst=N (1..32, default 1 = off) averages N current readings right before each motor's step and feeds the slow filter (tau) from them,
+  iBurst=N (1..32, default 32; 1 = off) averages N current readings right before each motor's step and feeds the slow filter (tau) from them,
   instead of from the 2 ms task. The 2 ms task still does the limiter and trip. With burst on the ADC clock runs at /32 (26 us per reading).
   Each burst costs about N x 40 us per motor per 10 ms. Check with the t command. Burst mode should let tau go lower with less noise.
 
@@ -91,7 +91,7 @@ PID tuning plot
     e   error rc - r (rpm)                              c  output command (counts, +-400 = +-24 V)
     p i d  PID terms, in counts                         f  feedforward, in counts
   c = f + p + i + d (within rounding and limits). pscale= (default 1) multiplies e, p, i and d so small signals are readable
-  next to rc / r / c / f. Plot names are the Arduino Serial Plotter legend. tau now defaults to 0.2 s (was 1.6).
+  next to rc / r / c / f. Plot names are the Arduino Serial Plotter legend. tau defaults to 0.1 s.
   When a fault latches the board prints three lines (100 ms apart) and then the usual FAULT line:
     cause: DRIVER FLT M1 low 6 ms       the Pololu FLT line (short circuit / undervoltage / over-temperature)
     cause: SOFTWARE TRIP ...            the fast current stayed above trip= for tripT
@@ -157,7 +157,7 @@ HC-05 JOYSTICK
     full right = left +rpmMax*pctSpin, right -rpmMax*pctSpin;  full left = the opposite.
   Settings:
       pctSpin   0.3    speed at a full right/left stick, fraction of rpmMax, limited to 0.1..1
-      joyCurve  1.5    radius curve, limited to 1..4 (1 = linear; 2: half radius = 25 % speed; 1.5: 35 %)
+      joyCurve  2      radius curve, limited to 1..4 (1 = linear; 2: half radius = 25 % speed; 1.5: 35 %)
       spinCurve 1.2    forward/back to spin blend, limited to 1..4 (2: a 45 degree push = 25 % of the way to a
                        spin; 1.2: 44 %). With 2 it is steepest near sideways: about 10 rpm per degree at 90
                        degrees with rpmMax 150.
