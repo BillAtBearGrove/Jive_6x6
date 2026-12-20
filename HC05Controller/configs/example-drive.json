@@ -5,7 +5,9 @@
   "disconnectInBackground": true,
   "stopButton": {
     "enabled": true,
-    "label": "STOP"
+    "label": "STOP",
+    "latch": true,
+    "startLabel": "START"
   },
   "joystick": {
     "enabled": true,
@@ -40,6 +42,9 @@
   ],
   "feedback": {
     "valuePrefix": "V",
-    "hapticMessage": "H"
-  }
+    "hapticMessage": "H",
+    "runningMessage": "",
+    "stoppedMessage": ""
+  },
+  "startMessage": ""
 }

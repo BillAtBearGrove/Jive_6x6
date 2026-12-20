@@ -51,6 +51,18 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
 
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+    /**
+     * This edition's built-in config: res/raw/default_config.json. The generic edition's is in
+     * src/main/res/raw, the JusSlakin' edition's in src/jusslakin/res/raw (which overrides it).
+     */
+    private val defaultJson: String = try {
+        val text = app.resources.openRawResource(R.raw.default_config).bufferedReader().use { it.readText() }
+        ControllerConfig.parse(text) // make sure it's valid
+        text
+    } catch (e: Exception) {
+        ControllerConfig.DEFAULT_JSON
+    }
+
     var configJson: String by mutableStateOf(ControllerConfig.DEFAULT_JSON)
         private set
     var config: ControllerConfig by mutableStateOf(ControllerConfig.parse(ControllerConfig.DEFAULT_JSON))
@@ -84,6 +96,14 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
     var running by mutableStateOf(false)
         private set
 
+    /**
+     * Joystick position (x, y in -1..1, up/right positive) set by a held joystick button
+     * (e.g. an arrow), or null. While set it replaces the on-screen joystick input.
+     */
+    var heldJoystick by mutableStateOf<Pair<Float, Float>?>(null)
+        private set
+    private var heldButton = -1
+
     val log = mutableStateListOf<String>()
     val telemetry = mutableStateListOf<Pair<String, String>>()
 
@@ -97,7 +117,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
     init {
         val saved = prefs.getString(KEY_CONFIG, null)
         if (saved == null || applyConfig(saved, persist = false) != null) {
-            applyConfig(ControllerConfig.DEFAULT_JSON, persist = false)
+            applyConfig(defaultJson, persist = false)
         }
         savedConfigJson = configJson
 
@@ -106,6 +126,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             connState.collect { s ->
                 running = false
+                releaseHeldJoystick()
                 when (s) {
                     is ConnState.Connected -> {
                         telemetry.clear()
@@ -163,7 +184,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
 
                 if (cfg.joystick.enabled) {
                     val locked = cfg.stopLatch && !running
-                    val (jx, jy) = if (locked) 0 to 0 else shapedJoystick(cfg.joystick)
+                    val (jx, jy) = if (locked) 0 to 0 else shapedJoystick(cfg)
                     if (jx != lastJx || jy != lastJy || (keepAliveDue && joystickIsKeepAlive)) {
                         sendLine(cfg.joystick.format.replace("{x}", jx.toString()).replace("{y}", jy.toString()))
                         lastJx = jx
@@ -189,9 +210,12 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Applies radial dead zone, rescales the rest to full range, inverts if configured. */
-    private fun shapedJoystick(j: JoystickConfig): Pair<Int, Int> {
-        var x = joyX
-        var y = joyY
+    private fun shapedJoystick(cfg: ControllerConfig): Pair<Int, Int> {
+        val j = cfg.joystick
+        // A held joystick button (arrow) wins over the on-screen joystick.
+        val held = heldJoystick
+        var x = held?.first ?: joyX
+        var y = held?.second ?: joyY
         val mag = hypot(x, y)
         if (mag <= j.deadzone || mag == 0f) return 0 to 0
         val scale = ((mag - j.deadzone) / (1f - j.deadzone)).coerceAtMost(1f) / mag
@@ -199,7 +223,21 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         y *= scale
         if (j.invertX) x = -x
         if (j.invertY) y = -y
-        return (x * j.range).roundToInt() to (y * j.range).roundToInt()
+        // Speed sliders scale what's sent; the joystick on screen still shows full travel.
+        val speed = speedFactor(cfg)
+        return (x * speed * j.range).roundToInt() to (y * speed * j.range).roundToInt()
+    }
+
+    /** Product of all "speed" sliders as fractions (value / max); 1 if there are none. */
+    private fun speedFactor(cfg: ControllerConfig): Float {
+        var f = 1f
+        cfg.sliders.forEachIndexed { i, s ->
+            if (s.isSpeed) {
+                val v = (sliderValues.getOrNull(i) ?: s.initial.toFloat()).roundToInt()
+                f *= (v.toFloat() / s.max).coerceIn(0f, 1f)
+            }
+        }
+        return f
     }
 
     private fun sendLine(msg: String) {
@@ -239,6 +277,17 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun button(index: Int, pressed: Boolean) {
         val b = config.buttons.getOrNull(index) ?: return
+        if (b.drivesJoystick) {
+            // Hold-to-move: acts exactly like pushing the joystick to (x, y).
+            if (pressed) {
+                heldButton = index
+                heldJoystick = (b.joystickX!! / 100f) to (b.joystickY!! / 100f)
+            } else if (heldButton == index) {
+                heldButton = -1
+                heldJoystick = null
+            }
+            return
+        }
         if (b.toggle) {
             if (!pressed) return
             val on = !(toggles.getOrNull(index) ?: false)
@@ -253,10 +302,16 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         if (index < sliderValues.size) sliderValues[index] = value
     }
 
+    private fun releaseHeldJoystick() {
+        heldButton = -1
+        heldJoystick = null
+    }
+
     /** STOP: lock the joystick at center and send the stop message right away. */
     fun stop() {
         joyX = 0f
         joyY = 0f
+        releaseHeldJoystick()
         val wasRunning = running
         running = false
         sendLine(config.stopMessage)
@@ -277,6 +332,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
     fun onAppPaused() {
         joyX = 0f
         joyY = 0f
+        releaseHeldJoystick()
         running = false
         if (client.isConnected) sendLine(config.stopMessage)
     }
@@ -303,6 +359,8 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         config = cfg
         configJson = text
         running = false
+        heldButton = -1
+        heldJoystick = null
         sliderValues.clear()
         sliderValues.addAll(cfg.sliders.map { it.initial.toFloat() })
         toggles.clear()
@@ -312,7 +370,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun resetConfig() {
-        applyConfig(ControllerConfig.DEFAULT_JSON)
+        applyConfig(defaultJson)
     }
 
     fun importConfig(uri: Uri, done: (String) -> Unit) {

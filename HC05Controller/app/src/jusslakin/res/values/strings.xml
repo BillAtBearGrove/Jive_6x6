@@ -1,0 +1,4 @@
+<resources>
+    <!-- Name under the app icon for the JusSlakin' edition. The apostrophe must be escaped as \'. -->
+    <string name="app_name">JusSlakin\' Joy</string>
+</resources>

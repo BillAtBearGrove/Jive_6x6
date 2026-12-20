@@ -1,0 +1,4 @@
+<resources>
+    <!-- Icon background for the JusSlakin' edition, so it's easy to tell apart from the generic app. -->
+    <color name="ic_launcher_bg">#FF1B5E20</color>
+</resources>

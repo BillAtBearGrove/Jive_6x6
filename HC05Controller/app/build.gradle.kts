@@ -16,6 +16,21 @@ android {
         versionName = "1.0"
     }
 
+    // Two editions built from the same code. Pick one in Android Studio's "Build Variants" panel.
+    // Each has its own app ID, so both can be installed on the phone at the same time.
+    flavorDimensions += "edition"
+    productFlavors {
+        create("generic") {
+            dimension = "edition"
+            // name "HC-05 Controller", default config: src/main/res
+        }
+        create("jusslakin") {
+            dimension = "edition"
+            applicationIdSuffix = ".jusslakin"
+            // name "JusSlakin' Joy", default config, icon colour: src/jusslakin/res
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false

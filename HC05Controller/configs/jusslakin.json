@@ -1,0 +1,70 @@
+{
+  "title": "JusSlakin' Joy",
+  "lineEnding": "\n",
+  "sendIntervalMs": 50,
+  "keepAliveMs": 100,
+  "keepAliveMessage": "",
+  "stopMessage": "JOYSTICK:0,0",
+  "startMessage": "",
+  "disconnectInBackground": true,
+  "stopButton": {
+    "enabled": true,
+    "label": "STOP",
+    "latch": true,
+    "startLabel": "START"
+  },
+  "joystick": {
+    "enabled": true,
+    "format": "JOYSTICK:{x},{y}",
+    "range": 100,
+    "deadzone": 0.08,
+    "invertX": false,
+    "invertY": false
+  },
+  "buttons": [
+    {
+      "label": "Left",
+      "icon": "left",
+      "action": "joystick",
+      "x": -100,
+      "y": 0
+    },
+    {
+      "label": "Back",
+      "icon": "down",
+      "action": "joystick",
+      "x": 0,
+      "y": -100
+    },
+    {
+      "label": "Forward",
+      "icon": "up",
+      "action": "joystick",
+      "x": 0,
+      "y": 100
+    },
+    {
+      "label": "Right",
+      "icon": "right",
+      "action": "joystick",
+      "x": 100,
+      "y": 0
+    }
+  ],
+  "sliders": [
+    {
+      "label": "SPEED %",
+      "role": "speed",
+      "min": 1,
+      "max": 100,
+      "initial": 30,
+      "format": ""
+    }
+  ],
+  "feedback": {
+    "valuePrefix": "V",
+    "hapticMessage": "H",
+    "runningMessage": "",
+    "stoppedMessage": ""
+  }
+}

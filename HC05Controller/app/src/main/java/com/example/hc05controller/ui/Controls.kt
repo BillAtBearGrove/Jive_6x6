@@ -24,7 +24,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -43,15 +45,24 @@ fun Joystick(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     lockedText: String? = null,
+    /** Knob position set from outside (e.g. an arrow button held), x/y -1..1 with y up; null = none. */
+    heldPosition: Offset? = null,
     onMove: (x: Float, y: Float) -> Unit,
 ) {
     val currentOnMove by rememberUpdatedState(onMove)
     val currentEnabled by rememberUpdatedState(enabled)
-    // Normalised knob position, screen orientation (y down), each axis -1..1
+    // Normalised knob position from touch, screen orientation (y down), each axis -1..1
     var norm by remember { mutableStateOf(Offset.Zero) }
+    var touching by remember { mutableStateOf(false) }
     val accent = if (enabled) MaterialTheme.colorScheme.primary else Color.Gray
     LaunchedEffect(enabled) {
         if (!enabled) norm = Offset.Zero
+    }
+    // What the knob shows: the finger while touching, otherwise a held arrow button's position.
+    val shown = if (enabled && !touching && heldPosition != null) {
+        Offset(heldPosition.x, -heldPosition.y)
+    } else {
+        norm
     }
 
     Box(modifier, contentAlignment = Alignment.Center) {
@@ -79,6 +90,7 @@ fun Joystick(
                         val down = awaitFirstDown()
                         down.consume()
                         val id = down.id
+                        touching = true
                         try {
                             update(down.position)
                             while (true) {
@@ -93,6 +105,7 @@ fun Joystick(
                             }
                         } finally {
                             // Runs on release AND if the gesture is cancelled (app paused, etc.)
+                            touching = false
                             norm = Offset.Zero
                             currentOnMove(0f, 0f)
                         }
@@ -109,7 +122,7 @@ fun Joystick(
             drawLine(Color.White.copy(alpha = 0.15f), center - Offset(maxR, 0f), center + Offset(maxR, 0f), 1.dp.toPx())
             drawLine(Color.White.copy(alpha = 0.15f), center - Offset(0f, maxR), center + Offset(0f, maxR), 1.dp.toPx())
 
-            val knobCenter = center + Offset(norm.x * maxR, norm.y * maxR)
+            val knobCenter = center + Offset(shown.x * maxR, shown.y * maxR)
             val knobR = radius * KNOB_FRACTION
             drawCircle(accent.copy(alpha = 0.30f), knobR * 1.25f, knobCenter)
             drawCircle(accent, knobR, knobCenter)
@@ -130,7 +143,7 @@ fun Joystick(
         }
 
         Text(
-            text = "X ${(norm.x * 100).roundToInt()}%   Y ${(-norm.y * 100).roundToInt()}%",
+            text = "X ${(shown.x * 100).roundToInt()}%   Y ${(-shown.y * 100).roundToInt()}%",
             color = Color.White.copy(alpha = 0.8f),
             fontFamily = FontFamily.Monospace,
             fontSize = 12.sp,
@@ -153,6 +166,8 @@ fun HoldButton(
     label: String,
     modifier: Modifier = Modifier,
     lit: Boolean = false,
+    /** "" = show [label]; "left", "right", "up" or "down" = show an arrow. */
+    icon: String = "",
     onPress: (Boolean) -> Unit,
 ) {
     val currentOnPress by rememberUpdatedState(onPress)
@@ -188,13 +203,54 @@ fun HoldButton(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            color = if (highlighted) Color.Black else Color.White,
-            fontWeight = FontWeight.Bold,
-            fontSize = 20.sp,
-            maxLines = 1,
-        )
+        val contentColor = if (highlighted) Color.Black else Color.White
+        if (icon.isNotEmpty()) {
+            ArrowGlyph(direction = icon, color = contentColor, modifier = Modifier.fillMaxSize(0.6f))
+        } else {
+            Text(
+                text = label,
+                color = contentColor,
+                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** A bold arrow pointing "left", "right", "up" or "down", as large as fits. */
+@Composable
+private fun ArrowGlyph(direction: String, color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val degrees = when (direction) {
+            "right" -> 0f
+            "down" -> 90f
+            "left" -> 180f
+            else -> -90f // up
+        }
+        rotate(degrees) {
+            // Drawn pointing right, then rotated around the centre.
+            val w = size.minDimension
+            val total = w * 0.9f
+            val shaftH = w * 0.2f
+            val headLen = w * 0.42f
+            val headH = w * 0.7f
+            val left = center.x - total / 2
+            val right = center.x + total / 2
+            val neck = right - headLen
+            val cy = center.y
+            val path = Path().apply {
+                moveTo(left, cy - shaftH / 2)
+                lineTo(neck, cy - shaftH / 2)
+                lineTo(neck, cy - headH / 2)
+                lineTo(right, cy)
+                lineTo(neck, cy + headH / 2)
+                lineTo(neck, cy + shaftH / 2)
+                lineTo(left, cy + shaftH / 2)
+                close()
+            }
+            drawPath(path, color)
+        }
     }
 }
 

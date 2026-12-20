@@ -1,7 +1,32 @@
 # HC-05 Controller
 
+## Two editions, one codebase
+
+This project builds two apps from the same code. They can be installed side by side.
+
+| Edition | App name | Default config | Differences |
+|---|---|---|---|
+| `generic` | HC-05 Controller | `app/src/main/res/raw/default_config.json` | the original layout |
+| `jusslakin` | JusSlakin' Joy | `app/src/jusslakin/res/raw/default_config.json` | arrow buttons drive the joystick, SPEED % slider, DIYables `JOYSTICK:x,y` format, green icon |
+
+**Choosing which one to build:** open the **Build Variants** panel in Android Studio (View → Tool Windows →
+Build Variants). Set *Active Build Variant* to `genericDebug` or `jusslakinDebug`, then run **Build → Build APK(s)**.
+The APK ends up in `app/build/outputs/apk/<edition>/debug/` and is named `app-generic-debug.apk` or
+`app-jusslakin-debug.apk`.
+
+All features live in the shared code and are switched on by config. Only the name, icon color and built-in
+config differ, so a fix or new feature goes into both editions automatically.
+
+
 A configurable Android controller for devices that use an HC-05 (or HC-06) Classic Bluetooth serial module.
-The screen is landscape. It has:
+It works in both orientations:
+- **Landscape:** messages on the left, joystick in the middle, STOP and buttons on the right.
+- **Portrait:** center picture and messages side by side on top, joystick in the middle, STOP, buttons and sliders at the bottom. Blank white or transparent margins are trimmed off the left and right of the center picture.
+
+Rotating the phone doesn't disconnect. If you rotate while touching the joystick, the joystick resets to center.
+If the phone's auto-rotate is off, the app stays in whatever orientation the phone is locked to.
+
+The screen has:
 
 - **XY joystick** that snaps back to center
 - **Up to 8 buttons**, each either momentary or toggle
@@ -29,6 +54,8 @@ These defaults matter for anything that moves, so they're on out of the box.
 | **Stop message** is sent on the STOP button, on Disconnect, and whenever the app is paused (notification shade, dialog, app switch) | app | `X` |
 | **Disconnect when the app leaves the screen** (home button, screen off, file picker) | app | on |
 | Joystick returns to 0 on release *and* when a touch is interrupted | app | always |
+| **✕ Close button** sends stop and disconnects before closing | app | always |
+| **Connect / START / STOP button**: the joystick only drives while running. Every connect, disconnect, dropped link, interruption and config change goes back to stopped. | app | on |
 | Radial **dead zone** around center | app | 8% |
 
 **The firmware watchdog is the part that actually guarantees a stop.** The app can't send anything if the phone
@@ -50,6 +77,11 @@ Open **⚙ Settings → Controller config** to:
 - **Reset to default**
 
 If a config has an error, it's rejected with a message and the current config stays in place.
+
+Config and picture changes take effect right away and are stored, so nothing is lost if the app is killed.
+When you close with the **✕** button and something changed since the app was opened, you choose:
+- **Save & close** keeps the changes.
+- **Discard & close** restores the config and pictures you had when the app was opened.
 Missing keys fall back to defaults. Examples are in `configs/`.
 
 ```json
@@ -86,12 +118,18 @@ Missing keys fall back to defaults. Examples are in `configs/`.
 | `keepAliveMessage` | If empty, the joystick message is the keep-alive. If set, this message is sent instead. |
 | `stopMessage` | Sent on STOP, on disconnect and when the app is paused. Empty = none. |
 | `disconnectInBackground` | Disconnect when the app is no longer on screen |
-| `stopButton.enabled` / `label` | Show or hide the STOP button, and its text |
+| `stopButton.enabled` / `label` / `startLabel` | The big button above the controls. Blue **Connect** when disconnected, green **START** when stopped, red **STOP** when running. If `enabled` is false, it shows Disconnect when connected. |
+| `stopButton.latch` | `true`: STOP/START switch, and the joystick is locked at center while stopped. `false`: STOP is a one-shot and the joystick is always live. |
+| `startMessage` | Sent when START is pressed. Empty means START only unlocks the joystick. |
+| `feedback.runningMessage` / `stoppedMessage` | Optional. When the device sends exactly this line, the button switches to STOP / START, so it can follow the device's real state. |
 | `joystick.format` | `{x}` and `{y}` are replaced with integers in `-range..range`. Up and right are positive. |
 | `joystick.deadzone` | Fraction of travel (0–0.9) treated as center. The rest is rescaled to full range. |
 | `joystick.invertX` / `invertY` | Flip an axis |
 | `buttons[]` | Up to 8. `momentary` sends `press` on touch and `release` on let-go. `toggle` alternates between `press` (on) and `release` (off) on each tap; its state is re-sent on reconnect. |
 | `sliders[]` | Up to 3. `{v}` is replaced with the integer value. |
+| `sliders[].role` | `"send"` (default) sends `format` as usual. `"speed"` scales the joystick output by value ÷ max, e.g. 30 of 100 sends 30% of full deflection. The joystick on screen still shows full travel, and arrow buttons are scaled too. A speed slider's `format` defaults to `""`, meaning it sends nothing itself. |
+| `buttons[].action` | `"send"` (default) sends `press`/`release`. `"joystick"` moves the app's joystick to `x`,`y` (-100..100, up/right positive) while held. It's exactly like pushing the joystick there, so it obeys START/STOP and speed, and the knob moves on screen. |
+| `buttons[].icon` | `"left"`, `"right"`, `"up"` or `"down"` shows an arrow instead of the label. |
 | `feedback.valuePrefix` | Incoming `PREFIX,label,value` lines become value tiles (up to 9) |
 | `feedback.hapticMessage` | When this exact incoming line arrives, the phone buzzes |
 

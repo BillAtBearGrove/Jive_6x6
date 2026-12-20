@@ -21,16 +21,31 @@ data class ButtonConfig(
     val toggle: Boolean,
     val press: String,
     val release: String,
-)
+    /** "" = show the label; "left", "right", "up" or "down" = show an arrow instead. */
+    val icon: String = "",
+    /**
+     * Joystick buttons ("action": "joystick"): while held they move the app's joystick to this
+     * position (-100..100 each, up/right positive) instead of sending press/release messages.
+     * Null for normal buttons.
+     */
+    val joystickX: Int? = null,
+    val joystickY: Int? = null,
+) {
+    val drivesJoystick: Boolean get() = joystickX != null && joystickY != null
+}
 
 data class SliderConfig(
     val label: String,
     val min: Int,
     val max: Int,
     val initial: Int,
-    /** Message template; {v} is replaced with the value. */
+    /** Message template; {v} is replaced with the value. Empty = the slider sends nothing itself. */
     val format: String,
-)
+    /** "send" = normal slider; "speed" = scales the joystick output by value / max. */
+    val role: String = "send",
+) {
+    val isSpeed: Boolean get() = role == "speed"
+}
 
 data class ControllerConfig(
     val title: String,
@@ -60,6 +75,7 @@ data class ControllerConfig(
     companion object {
         const val MAX_BUTTONS = 8
         const val MAX_SLIDERS = 3
+        private val ARROW_ICONS = setOf("", "left", "right", "up", "down")
 
         val DEFAULT_JSON: String = """
             {
@@ -118,11 +134,23 @@ data class ControllerConfig(
                     require(mode == "momentary" || mode == "toggle") {
                         "Button ${i + 1}: mode must be \"momentary\" or \"toggle\""
                     }
+                    val action = b.optString("action", "send")
+                    require(action == "send" || action == "joystick") {
+                        "Button ${i + 1}: action must be \"send\" or \"joystick\""
+                    }
+                    val icon = b.optString("icon", "")
+                    require(icon in ARROW_ICONS) {
+                        "Button ${i + 1}: icon must be \"left\", \"right\", \"up\", \"down\" or left out"
+                    }
+                    val joystick = action == "joystick"
                     ButtonConfig(
                         label = b.optString("label", "${i + 1}"),
-                        toggle = mode == "toggle",
-                        press = b.optString("press", "B,${i + 1},1"),
-                        release = b.optString("release", "B,${i + 1},0"),
+                        toggle = mode == "toggle" && !joystick, // joystick buttons are always hold-to-move
+                        press = if (joystick) "" else b.optString("press", "B,${i + 1},1"),
+                        release = if (joystick) "" else b.optString("release", "B,${i + 1},0"),
+                        icon = icon,
+                        joystickX = if (joystick) b.optInt("x", 0).coerceIn(-100, 100) else null,
+                        joystickY = if (joystick) b.optInt("y", 0).coerceIn(-100, 100) else null,
                     )
                 }
                 require(buttons.size <= MAX_BUTTONS) { "At most $MAX_BUTTONS buttons are supported" }
@@ -131,12 +159,18 @@ data class ControllerConfig(
                     val min = s.optInt("min", 0)
                     val max = s.optInt("max", 255)
                     require(max > min) { "Slider ${i + 1}: max must be greater than min" }
+                    val role = s.optString("role", "send")
+                    require(role == "send" || role == "speed") {
+                        "Slider ${i + 1}: role must be \"send\" or \"speed\""
+                    }
+                    if (role == "speed") require(min >= 0 && max > 0) { "Slider ${i + 1}: a speed slider can't go below 0" }
                     SliderConfig(
                         label = s.optString("label", "Slider ${i + 1}"),
                         min = min,
                         max = max,
                         initial = s.optInt("initial", min).coerceIn(min, max),
-                        format = s.optString("format", "S,{v}"),
+                        format = s.optString("format", if (role == "speed") "" else "S,{v}"),
+                        role = role,
                     )
                 }
                 require(sliders.size <= MAX_SLIDERS) { "At most $MAX_SLIDERS sliders are supported" }

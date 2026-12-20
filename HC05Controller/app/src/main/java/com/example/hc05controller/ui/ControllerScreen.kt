@@ -67,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -256,6 +257,7 @@ fun ControllerScreen(vm: ControllerViewModel, onExit: () -> Unit) {
                                 Modifier.size(joySide),
                                 enabled = joystickEnabled,
                                 lockedText = joystickLockedText,
+                                heldPosition = vm.heldJoystick?.let { Offset(it.first, it.second) },
                                 onMove = vm::setJoystick,
                             )
                             }
@@ -292,6 +294,7 @@ fun ControllerScreen(vm: ControllerViewModel, onExit: () -> Unit) {
                                 Modifier.size(joySide),
                                 enabled = joystickEnabled,
                                 lockedText = joystickLockedText,
+                                heldPosition = vm.heldJoystick?.let { Offset(it.first, it.second) },
                                 onMove = vm::setJoystick,
                             )
                         }
@@ -433,6 +436,7 @@ private fun ControlsPanel(
                         rowIdx.forEach { i ->
                             HoldButton(
                                 label = cfg.buttons[i].label,
+                                icon = cfg.buttons[i].icon,
                                 lit = vm.toggles.getOrNull(i) == true,
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
                             ) { pressed ->
