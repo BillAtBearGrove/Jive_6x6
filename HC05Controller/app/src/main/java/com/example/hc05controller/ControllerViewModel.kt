@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -117,7 +118,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
             // Backups left over from a session that ended without using the close button are stale.
             withContext(Dispatchers.IO) { ImageSlot.entries.forEach { backupFor(it).delete() } }
             background = withContext(Dispatchers.IO) { decode(fileFor(ImageSlot.BACKGROUND)) }
-            picture = withContext(Dispatchers.IO) { decode(fileFor(ImageSlot.PICTURE)) }
+            picture = withContext(Dispatchers.IO) { decode(fileFor(ImageSlot.PICTURE), trimSides = true) }
         }
     }
 
@@ -340,7 +341,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
                         app.contentResolver.openInputStream(uri)?.use { input ->
                             file.outputStream().use { input.copyTo(it) }
                         }
-                        decode(file)
+                        decode(file, trimSides = slot == ImageSlot.PICTURE)
                     } catch (e: Exception) {
                         null
                     }
@@ -416,30 +417,67 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
             pictureBackups.clear()
         }
         background = withContext(Dispatchers.IO) { decode(fileFor(ImageSlot.BACKGROUND)) }
-        picture = withContext(Dispatchers.IO) { decode(fileFor(ImageSlot.PICTURE)) }
+        picture = withContext(Dispatchers.IO) { decode(fileFor(ImageSlot.PICTURE), trimSides = true) }
     }
 
-    private fun decode(file: File, maxDim: Int = 1600): ImageBitmap? {
+    /**
+     * Loads an image scaled down to at most [maxDim] px. With [trimSides], blank (white or
+     * transparent) columns are cut off the left and right edges, used for the center picture/logo.
+     */
+    private fun decode(file: File, trimSides: Boolean = false, maxDim: Int = 1600): ImageBitmap? {
         if (!file.exists()) return null
         return try {
-            if (Build.VERSION.SDK_INT >= 28) {
+            val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= 28) {
                 // ImageDecoder also applies the photo's EXIF rotation.
                 ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
                     var sample = 1
                     while (max(info.size.width, info.size.height) / sample > maxDim) sample *= 2
                     decoder.setTargetSampleSize(sample)
-                }.asImageBitmap()
+                    // Pixels must be readable to trim; hardware bitmaps can't be read.
+                    if (trimSides) decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
             } else {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.path, bounds)
                 var sample = 1
                 while (max(bounds.outWidth, bounds.outHeight) / sample > maxDim) sample *= 2
                 BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
-                    ?.asImageBitmap()
             }
+            val result = if (bmp != null && trimSides) trimSideWhitespace(bmp) else bmp
+            result?.asImageBitmap()
         } catch (t: Throwable) {
             null
         }
+    }
+
+    /** Removes columns on the left and right edges that are entirely white or transparent. */
+    private fun trimSideWhitespace(src: Bitmap): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w < 4 || h < 1) return src
+        val px = IntArray(w * h)
+        src.getPixels(px, 0, w, 0, 0, w, h)
+
+        fun blank(c: Int): Boolean {
+            if ((c ushr 24) < 16) return true // (almost) transparent
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            return r > 235 && g > 235 && b > 235 // (almost) white
+        }
+
+        fun columnBlank(x: Int): Boolean {
+            for (y in 0 until h) if (!blank(px[y * w + x])) return false
+            return true
+        }
+
+        var left = 0
+        while (left < w - 1 && columnBlank(left)) left++
+        var right = w - 1
+        while (right > left && columnBlank(right)) right--
+        val newWidth = right - left + 1
+        if (newWidth == w || newWidth < 4) return src // nothing to trim, or the picture is all blank
+        return Bitmap.createBitmap(src, left, 0, newWidth, h)
     }
 
     // ---- Incoming --------------------------------------------------------------------------
