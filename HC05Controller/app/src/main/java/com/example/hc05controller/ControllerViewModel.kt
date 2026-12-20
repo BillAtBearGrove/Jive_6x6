@@ -76,6 +76,14 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
     var picture by mutableStateOf<ImageBitmap?>(null)
         private set
 
+    /**
+     * Run/stop latch (when stopButton.latch is on). The joystick only drives while running.
+     * Always false after connecting, disconnecting, a dropped link, the app being interrupted,
+     * or a config change, so motion never resumes without pressing START.
+     */
+    var running by mutableStateOf(false)
+        private set
+
     val log = mutableStateListOf<String>()
     val telemetry = mutableStateListOf<Pair<String, String>>()
 
@@ -97,6 +105,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
 
         viewModelScope.launch {
             connState.collect { s ->
+                running = false
                 when (s) {
                     is ConnState.Connected -> {
                         telemetry.clear()
@@ -153,7 +162,8 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
                 val joystickIsKeepAlive = cfg.keepAliveMessage.isEmpty()
 
                 if (cfg.joystick.enabled) {
-                    val (jx, jy) = shapedJoystick(cfg.joystick)
+                    val locked = cfg.stopLatch && !running
+                    val (jx, jy) = if (locked) 0 to 0 else shapedJoystick(cfg.joystick)
                     if (jx != lastJx || jy != lastJy || (keepAliveDue && joystickIsKeepAlive)) {
                         sendLine(cfg.joystick.format.replace("{x}", jx.toString()).replace("{y}", jy.toString()))
                         lastJx = jx
@@ -243,17 +253,31 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         if (index < sliderValues.size) sliderValues[index] = value
     }
 
-    /** STOP button: zero the joystick and send the stop message right away. */
+    /** STOP: lock the joystick at center and send the stop message right away. */
     fun stop() {
         joyX = 0f
         joyY = 0f
+        val wasRunning = running
+        running = false
         sendLine(config.stopMessage)
+        if (wasRunning && config.stopLatch) addLog("■ Stopped")
+    }
+
+    /** START: unlock the joystick (and send the start message, if one is set). */
+    fun start() {
+        if (!client.isConnected) return
+        joyX = 0f
+        joyY = 0f
+        running = true
+        sendLine(config.startMessage)
+        addLog("▶ Started")
     }
 
     /** Activity paused (dialog, notification shade, app switch): stop motion. */
     fun onAppPaused() {
         joyX = 0f
         joyY = 0f
+        running = false
         if (client.isConnected) sendLine(config.stopMessage)
     }
 
@@ -278,6 +302,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         }
         config = cfg
         configJson = text
+        running = false
         sliderValues.clear()
         sliderValues.addAll(cfg.sliders.map { it.initial.toFloat() })
         toggles.clear()
@@ -488,6 +513,14 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         val valuePrefix = cfg.valuePrefix + ","
         when {
             line.isEmpty() -> Unit
+            cfg.runningMessage.isNotEmpty() && line == cfg.runningMessage -> {
+                if (client.isConnected) running = true
+            }
+            cfg.stoppedMessage.isNotEmpty() && line == cfg.stoppedMessage -> {
+                joyX = 0f
+                joyY = 0f
+                running = false
+            }
             cfg.hapticMessage.isNotEmpty() && line == cfg.hapticMessage -> _haptics.tryEmit(Unit)
             cfg.valuePrefix.isNotEmpty() && line.startsWith(valuePrefix) -> {
                 val parts = line.removePrefix(valuePrefix).split(",", limit = 2)

@@ -41,12 +41,21 @@ data class ControllerConfig(
     val stopMessage: String,
     val stopButton: Boolean,
     val stopButtonLabel: String,
+    /** true = STOP/START switch (joystick locked while stopped); false = momentary STOP only. */
+    val stopLatch: Boolean,
+    val startButtonLabel: String,
+    /** Sent when START is pressed. Empty = just unlock the joystick. */
+    val startMessage: String,
     val disconnectInBackground: Boolean,
     val joystick: JoystickConfig,
     val buttons: List<ButtonConfig>,
     val sliders: List<SliderConfig>,
     val valuePrefix: String,
     val hapticMessage: String,
+    /** If the device sends this exact line, the app switches to running (STOP shown). Empty = unused. */
+    val runningMessage: String,
+    /** If the device sends this exact line, the app switches to stopped (START shown). Empty = unused. */
+    val stoppedMessage: String,
 ) {
     companion object {
         const val MAX_BUTTONS = 8
@@ -60,8 +69,9 @@ data class ControllerConfig(
               "keepAliveMs": 100,
               "keepAliveMessage": "",
               "stopMessage": "X",
+              "startMessage": "",
               "disconnectInBackground": true,
-              "stopButton": { "enabled": true, "label": "STOP" },
+              "stopButton": { "enabled": true, "label": "STOP", "latch": true, "startLabel": "START" },
               "joystick": {
                 "enabled": true,
                 "format": "J,{x},{y}",
@@ -79,7 +89,12 @@ data class ControllerConfig(
               "sliders": [
                 { "label": "Slider", "min": 0, "max": 255, "initial": 0, "format": "S,{v}" }
               ],
-              "feedback": { "valuePrefix": "V", "hapticMessage": "H" }
+              "feedback": {
+                "valuePrefix": "V",
+                "hapticMessage": "H",
+                "runningMessage": "",
+                "stoppedMessage": ""
+              }
             }
         """.trimIndent()
 
@@ -138,12 +153,17 @@ data class ControllerConfig(
                     stopMessage = o.optString("stopMessage", "X"),
                     stopButton = stop.optBoolean("enabled", true),
                     stopButtonLabel = stop.optString("label", "STOP"),
+                    stopLatch = stop.optBoolean("enabled", true) && stop.optBoolean("latch", true),
+                    startButtonLabel = stop.optString("startLabel", "START"),
+                    startMessage = o.optString("startMessage", ""),
                     disconnectInBackground = o.optBoolean("disconnectInBackground", true),
                     joystick = joystick,
                     buttons = buttons,
                     sliders = sliders,
                     valuePrefix = fb.optString("valuePrefix", "V"),
                     hapticMessage = fb.optString("hapticMessage", "H"),
+                    runningMessage = fb.optString("runningMessage", ""),
+                    stoppedMessage = fb.optString("stoppedMessage", ""),
                 )
             } catch (e: JSONException) {
                 throw IllegalArgumentException("Invalid JSON: ${e.message}")

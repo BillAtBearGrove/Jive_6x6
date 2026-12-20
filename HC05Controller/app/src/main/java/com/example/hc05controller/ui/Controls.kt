@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,12 +41,18 @@ private const val KNOB_FRACTION = 0.28f
 @Composable
 fun Joystick(
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    lockedText: String? = null,
     onMove: (x: Float, y: Float) -> Unit,
 ) {
     val currentOnMove by rememberUpdatedState(onMove)
+    val currentEnabled by rememberUpdatedState(enabled)
     // Normalised knob position, screen orientation (y down), each axis -1..1
     var norm by remember { mutableStateOf(Offset.Zero) }
-    val accent = MaterialTheme.colorScheme.primary
+    val accent = if (enabled) MaterialTheme.colorScheme.primary else Color.Gray
+    LaunchedEffect(enabled) {
+        if (!enabled) norm = Offset.Zero
+    }
 
     Box(modifier, contentAlignment = Alignment.Center) {
         Canvas(
@@ -53,6 +60,12 @@ fun Joystick(
                 .fillMaxSize()
                 .pointerInput(Unit) {
                     fun update(pos: Offset) {
+                        if (!currentEnabled) {
+                            // Locked (stopped / not connected): knob stays centred.
+                            norm = Offset.Zero
+                            currentOnMove(0f, 0f)
+                            return
+                        }
                         val radius = size.width / 2f
                         val maxR = radius * (1f - KNOB_FRACTION)
                         val center = Offset(size.width / 2f, size.height / 2f)
@@ -90,7 +103,7 @@ fun Joystick(
             val maxR = radius * (1f - KNOB_FRACTION)
             val stroke = 2.dp.toPx()
 
-            drawCircle(Color.Black.copy(alpha = 0.40f), radius)
+            drawCircle(Color.Black.copy(alpha = if (enabled) 0.40f else 0.55f), radius)
             drawCircle(Color.White.copy(alpha = 0.55f), radius - stroke / 2, style = Stroke(stroke))
             drawCircle(Color.White.copy(alpha = 0.15f), maxR, style = Stroke(1.dp.toPx()))
             drawLine(Color.White.copy(alpha = 0.15f), center - Offset(maxR, 0f), center + Offset(maxR, 0f), 1.dp.toPx())
@@ -101,6 +114,19 @@ fun Joystick(
             drawCircle(accent.copy(alpha = 0.30f), knobR * 1.25f, knobCenter)
             drawCircle(accent, knobR, knobCenter)
             drawCircle(Color.White.copy(alpha = 0.35f), knobR * 0.45f, knobCenter - Offset(knobR * 0.2f, knobR * 0.2f))
+        }
+
+        if (!enabled && lockedText != null) {
+            Text(
+                text = lockedText,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
         }
 
         Text(
@@ -172,29 +198,50 @@ fun HoldButton(
     }
 }
 
-/** Fires on touch down (not release) so it reacts as fast as possible. */
+/** What the big button above the controls does right now. */
+enum class MainAction { CONNECT, CONNECTING, START, STOP, DISCONNECT }
+
+/**
+ * The big Connect / START / STOP button.
+ * STOP fires on touch down so it reacts as fast as possible; everything else fires on release,
+ * so brushing against it doesn't start anything.
+ */
 @Composable
-fun StopButton(
+fun MainActionButton(
+    action: MainAction,
     label: String,
     modifier: Modifier = Modifier,
-    onStop: () -> Unit,
+    onClick: () -> Unit,
 ) {
-    val currentOnStop by rememberUpdatedState(onStop)
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentAction by rememberUpdatedState(action)
     var pressed by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(18.dp)
+    val base = when (action) {
+        MainAction.CONNECT -> Color(0xFF1E88E5)    // blue
+        MainAction.CONNECTING -> Color(0xFFFFA000) // amber
+        MainAction.START -> Color(0xFF2E7D32)      // green
+        MainAction.STOP -> Color(0xFFD32F2F)       // red
+        MainAction.DISCONNECT -> Color(0xFF546E7A) // grey
+    }
     Box(
         modifier
             .clip(shape)
-            .background(if (pressed) Color(0xFFFF8A80) else Color(0xFFD32F2F))
+            .background(if (pressed) base.copy(alpha = 0.6f) else base)
             .border(2.dp, Color.White.copy(alpha = 0.8f), shape)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     down.consume()
                     pressed = true
-                    currentOnStop()
+                    val firedOnDown = currentAction == MainAction.STOP
+                    if (firedOnDown) currentOnClick()
                     try {
-                        waitForUpOrCancellation()?.consume()
+                        val up = waitForUpOrCancellation()
+                        if (up != null) {
+                            up.consume()
+                            if (!firedOnDown) currentOnClick()
+                        }
                     } finally {
                         pressed = false
                     }

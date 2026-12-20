@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -141,6 +142,36 @@ fun ControllerScreen(vm: ControllerViewModel, onExit: () -> Unit) {
         if (needsPermission) permission.launch(Manifest.permission.BLUETOOTH_CONNECT) else startConnectFlow()
     }
 
+    // ---- Big Connect / START / STOP button ----
+    val mainAction = when {
+        state is ConnState.Connecting -> MainAction.CONNECTING
+        state !is ConnState.Connected -> MainAction.CONNECT
+        !cfg.stopButton -> MainAction.DISCONNECT
+        !cfg.stopLatch || vm.running -> MainAction.STOP
+        else -> MainAction.START
+    }
+    val mainLabel = when (mainAction) {
+        MainAction.CONNECT -> "Connect"
+        MainAction.CONNECTING -> "Connecting…"
+        MainAction.START -> cfg.startButtonLabel
+        MainAction.STOP -> cfg.stopButtonLabel
+        MainAction.DISCONNECT -> "Disconnect"
+    }
+    val onMainAction: () -> Unit = {
+        when (mainAction) {
+            MainAction.CONNECT -> onConnectClick()
+            MainAction.CONNECTING, MainAction.DISCONNECT -> vm.disconnect()
+            MainAction.START -> vm.start()
+            MainAction.STOP -> {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                vm.stop()
+            }
+        }
+    }
+    // Joystick is locked (centred) unless running; with the latch off it's always live.
+    val joystickEnabled = !cfg.stopLatch || vm.running
+    val joystickLockedText = if (state is ConnState.Connected) "Press ${cfg.startButtonLabel}" else "Not connected"
+
     // ---- Pickers: pictures and config files ----
     val pickBackground = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.setImage(ImageSlot.BACKGROUND, uri)
@@ -182,7 +213,6 @@ fun ControllerScreen(vm: ControllerViewModel, onExit: () -> Unit) {
             TopBar(
                 title = cfg.title,
                 state = state,
-                onConnect = onConnectClick,
                 onDisconnect = { vm.disconnect() },
                 onClear = vm::clearLog,
                 onSettings = { showSettings = true },
@@ -194,7 +224,7 @@ fun ControllerScreen(vm: ControllerViewModel, onExit: () -> Unit) {
             Spacer(Modifier.size(10.dp))
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                 val portrait = maxHeight > maxWidth
-                val hasControls = cfg.buttons.isNotEmpty() || cfg.sliders.isNotEmpty() || cfg.stopButton
+                val hasControls = true // always: the Connect/START/STOP button lives there
                 val joystickOn = cfg.joystick.enabled
                 if (portrait) {
                     // Portrait: messages on top, joystick in the middle, STOP/buttons/sliders at the bottom.
@@ -222,13 +252,21 @@ fun ControllerScreen(vm: ControllerViewModel, onExit: () -> Unit) {
                         )
                         if (joystickOn) {
                             Box(Modifier.fillMaxWidth().height(joySide), contentAlignment = Alignment.Center) {
-                                Joystick(Modifier.size(joySide), onMove = vm::setJoystick)
+                                Joystick(
+                                Modifier.size(joySide),
+                                enabled = joystickEnabled,
+                                lockedText = joystickLockedText,
+                                onMove = vm::setJoystick,
+                            )
                             }
                         }
                         if (hasControls) {
                             ControlsPanel(
                                 vm = vm,
                                 buttonsPerRow = buttonsPerRow,
+                                mainAction = mainAction,
+                                mainLabel = mainLabel,
+                                onMainAction = onMainAction,
                                 modifier = Modifier.fillMaxWidth().height(controlsMin + share),
                             )
                         }
@@ -250,12 +288,20 @@ fun ControllerScreen(vm: ControllerViewModel, onExit: () -> Unit) {
                     ) {
                         FeedbackPanel(vm = vm, modifier = Modifier.weight(1f).fillMaxHeight())
                         if (joystickOn) {
-                            Joystick(Modifier.size(joySide), onMove = vm::setJoystick)
+                            Joystick(
+                                Modifier.size(joySide),
+                                enabled = joystickEnabled,
+                                lockedText = joystickLockedText,
+                                onMove = vm::setJoystick,
+                            )
                         }
                         if (hasControls) {
                             ControlsPanel(
                                 vm = vm,
                                 buttonsPerRow = 2,
+                                mainAction = mainAction,
+                                mainLabel = mainLabel,
+                                onMainAction = onMainAction,
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
                             )
                         }
@@ -340,10 +386,9 @@ private fun controlsMinHeight(cfg: ControllerConfig, buttonsPerRow: Int): Dp {
     val rows = if (cfg.buttons.isEmpty()) 0 else (cfg.buttons.size + buttonsPerRow - 1) / buttonsPerRow
     var height = 0.dp
     var items = 0
-    if (cfg.stopButton) {
-        height += STOP_HEIGHT
-        items++
-    }
+    // The Connect/START/STOP button is always there.
+    height += STOP_HEIGHT
+    items++
     if (rows > 0) {
         height += BUTTON_ROW_MIN * rows + CONTROLS_GAP * (rows - 1)
         items++
@@ -354,23 +399,26 @@ private fun controlsMinHeight(cfg: ControllerConfig, buttonsPerRow: Int): Dp {
     return height
 }
 
-/** STOP, then buttons (in rows of [buttonsPerRow]), then sliders. */
+/** Connect/START/STOP, then buttons (in rows of [buttonsPerRow]), then sliders. */
 @Composable
-private fun ControlsPanel(vm: ControllerViewModel, buttonsPerRow: Int, modifier: Modifier) {
+private fun ControlsPanel(
+    vm: ControllerViewModel,
+    buttonsPerRow: Int,
+    mainAction: MainAction,
+    mainLabel: String,
+    onMainAction: () -> Unit,
+    modifier: Modifier,
+) {
     val cfg = vm.config
     val view = LocalView.current
-    val haptic = LocalHapticFeedback.current
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(CONTROLS_GAP)) {
-        if (cfg.stopButton) {
-            StopButton(
-                label = cfg.stopButtonLabel,
-                modifier = Modifier.fillMaxWidth().height(STOP_HEIGHT),
-            ) {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                vm.stop()
-            }
-        }
+        MainActionButton(
+            action = mainAction,
+            label = mainLabel,
+            modifier = Modifier.fillMaxWidth().height(STOP_HEIGHT),
+            onClick = onMainAction,
+        )
 
         if (cfg.buttons.isNotEmpty()) {
             Column(
@@ -414,7 +462,6 @@ private fun ControlsPanel(vm: ControllerViewModel, buttonsPerRow: Int, modifier:
 private fun TopBar(
     title: String,
     state: ConnState,
-    onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onClear: () -> Unit,
     onSettings: () -> Unit,
@@ -457,10 +504,9 @@ private fun TopBar(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        // Connect lives on the big button now; Disconnect stays up here.
         if (state is ConnState.Connected || state is ConnState.Connecting) {
             OutlinedButton(onClick = onDisconnect) { Text("Disconnect") }
-        } else {
-            Button(onClick = onConnect) { Text("Connect") }
         }
         IconButton(onClick = onClear) {
             Icon(Icons.Filled.Delete, contentDescription = "Clear messages", tint = Color.White)
@@ -760,10 +806,18 @@ private fun ConfigEditorDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        // decorFitsSystemWindows = false lets the editor see the keyboard's size, and
+        // safeDrawing padding then shrinks the editor to the space above the keyboard
+        // (and clear of the status/navigation bars and camera cutout).
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Surface(Modifier.fillMaxSize(), color = Color(0xFF111A22)) {
-            Column(Modifier.padding(12.dp)) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "Controller config (JSON)",
